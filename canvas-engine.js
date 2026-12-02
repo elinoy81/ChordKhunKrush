@@ -1,0 +1,492 @@
+// Non-destructive: the original Blob is never changed; every theme is drawn to a canvas on the fly.
+const CanvasEngine = (() => {
+  const THEMES = CK_CONFIG.THEMES;
+
+  // ตัวหนังสือ = พิกเซลที่สว่างต่างจาก "พื้นหลังรอบตัว (median)" มากพอ ไม่ว่าจะเข้มกว่าหรืออ่อนกว่า
+  const INK_DIFF_LOW  = CK_CONFIG.INK.DIFF_LOW;
+  const INK_DIFF_HIGH = CK_CONFIG.INK.DIFF_HIGH;
+  const INK_BIN       = CK_CONFIG.INK.BIN;
+  const MIN_CONF      = CK_CONFIG.OCR.MIN_CONF;
+
+  // พารามิเตอร์ที่อิงกับ "ความสูงตัวอักษร" ไม่ใช่ขนาดภาพ
+  const TARGET_TEXT_H = CK_CONFIG.OCR.TARGET_TEXT_H;
+  const MAX_SCALE     = CK_CONFIG.OCR.MAX_SCALE;
+  const MAX_SIDE      = CK_CONFIG.OCR.MAX_SIDE;
+  const LOW_RES_H     = CK_CONFIG.OCR.LOW_RES_H;
+  const MAX_STROKE_RUN = CK_CONFIG.OCR.MAX_STROKE_RUN;
+
+  let ocrWorker = null;
+  const analysisCache = new WeakMap();   // bmp -> { ink, textH, r, W, H }
+
+  async function load(blob) {
+    return await createImageBitmap(blob);
+  }
+
+  function isDarkBg(bmp) {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, 16, 16);
+    const d = ctx.getImageData(0, 0, 16, 16).data;
+    const lums = [];
+    for (let i = 0; i < d.length; i += 4) {
+      lums.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    }
+    lums.sort((a, b) => a - b);
+    return lums[Math.floor(lums.length / 2)] < 128;
+  }
+
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  /* ---------- ตรวจหาตัวหนังสือโดยเทียบกับ "พื้นหลังรอบตัว" ---------- */
+
+  function toLum(d, n) {
+    const lum = new Uint8Array(n);
+    for (let i = 0, p = 0; p < n; i += 4, p++) {
+      lum[p] = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    }
+    return lum;
+  }
+
+  // Median ในหน้าต่าง (2r+1)^2 ของแต่ละพิกเซล (sliding histogram แบบ Huang)
+  // ใช้ median แทน max/min เพราะทนต่อตัวหนังสือหนาแน่น และไม่ทำให้พื้นขาวติดขอบแถบสีเป็นหมึก
+  function localMedian(src, w, h, r) {
+    const out = new Uint8Array(w * h);
+    const hist = new Int32Array(256);
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+      hist.fill(0);
+      let n = 0;
+      const xe = Math.min(r, w - 1);
+      for (let yy = y0; yy <= y1; yy++) {
+        const base = yy * w;
+        for (let xx = 0; xx <= xe; xx++) { hist[src[base + xx]]++; n++; }
+      }
+      let m = 0, less = 0;
+      const half0 = n >> 1;
+      while (less + hist[m] <= half0) { less += hist[m]; m++; }
+
+      for (let x = 0; x < w; x++) {
+        if (x > 0) {
+          const add = x + r, rem = x - r - 1;
+          if (add < w) {
+            for (let yy = y0; yy <= y1; yy++) {
+              const v = src[yy * w + add];
+              hist[v]++; n++;
+              if (v < m) less++;
+            }
+          }
+          if (rem >= 0) {
+            for (let yy = y0; yy <= y1; yy++) {
+              const v = src[yy * w + rem];
+              hist[v]--; n--;
+              if (v < m) less--;
+            }
+          }
+        }
+        const target = n >> 1;
+        while (less > target) { m--; less -= hist[m]; }
+        while (less + hist[m] <= target) { less += hist[m]; m++; }
+        out[y * w + x] = m;
+      }
+    }
+    return out;
+  }
+
+  // ink 0..1 จากความต่างของแต่ละพิกเซลกับ median รอบตัว (ได้ทั้งตัวเข้มบนอ่อน และตัวขาวบนแถบเข้ม)
+  function inkFromLum(lum, w, h, r) {
+    const bg = localMedian(lum, w, h, r);
+    const span = INK_DIFF_HIGH - INK_DIFF_LOW;
+    const ink = new Float32Array(w * h);
+    for (let p = 0; p < ink.length; p++) {
+      const diff = Math.abs(lum[p] - bg[p]);
+      ink[p] = Math.min(1, Math.max(0, (diff - INK_DIFF_LOW) / span));
+    }
+    return ink;
+  }
+
+  // ไม่ตัดลายน้ำ: แค่แปลงเป็นเฉดเทา (กลับสีถ้าพื้นมืด)
+  function plainInk(lum, inverted) {
+    const ink = new Float32Array(lum.length);
+    for (let p = 0; p < ink.length; p++) {
+      const l = inverted ? 255 - lum[p] : lum[p];
+      ink[p] = 1 - l / 255;
+    }
+    return ink;
+  }
+
+  // ความสูงตัวอักษรโดยประมาณ = เปอร์เซ็นไทล์ที่ 75 ของความสูงก้อนหมึกที่ติดกัน
+  // (ใช้ median ไม่ได้ เพราะภาพละเอียดสูงจะมีเศษจุด/สระเล็กๆ เยอะจนค่าเพี้ยน)
+  function textHeight(ink, w, h) {
+    const n = w * h;
+    const seen = new Uint8Array(n);
+    const stack = new Int32Array(n);
+    const hs = [];
+    for (let s = 0; s < n; s++) {
+      if (seen[s] || ink[s] <= INK_BIN) continue;
+      let sp = 0, area = 0, minY = h, maxY = 0;
+      stack[sp++] = s; seen[s] = 1;
+      while (sp) {
+        const p = stack[--sp];
+        const y = (p / w) | 0, x = p - y * w;
+        area++;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const q = yy * w + xx;
+            if (!seen[q] && ink[q] > INK_BIN) { seen[q] = 1; stack[sp++] = q; }
+          }
+        }
+      }
+      if (area >= 3) hs.push(maxY - minY + 1);
+    }
+    if (!hs.length) return 0;
+    hs.sort((a, b) => a - b);
+    return hs[Math.floor(0.75 * (hs.length - 1))];
+  }
+
+  // วิเคราะห์ภาพ 2 รอบ: รอบแรกเดารัศมีจากด้านแคบของภาพ → วัดความสูงตัวอักษร
+  // → รอบสองใช้รัศมี ≈ ครึ่งหนึ่งของความสูงตัวอักษร (ไม่ผูกกับขนาด/สัดส่วนภาพ)
+  function analyzeRGBA(d, W, H) {
+    const lum = toLum(d, W * H);
+    const r0 = clamp(Math.round(Math.min(W, H) / 120), 3, 15);
+    let r = r0;
+    let ink = inkFromLum(lum, W, H, r0);
+    let textH = textHeight(ink, W, H);
+    const r1 = textH > 0 ? clamp(Math.round(textH * 0.5), 3, 40) : r0;
+    if (r1 !== r0) {
+      r = r1;
+      ink = inkFromLum(lum, W, H, r);
+      textH = textHeight(ink, W, H) || textH;
+    }
+    return { ink, textH, r, W, H };
+  }
+
+  // วิเคราะห์ทั้งภาพครั้งเดียวแล้วเก็บแคช (render/inkOfRect/autoScan ใช้ร่วมกัน)
+  function analyze(bmp) {
+    let a = analysisCache.get(bmp);
+    if (a) return a;
+    const c = document.createElement('canvas');
+    c.width = bmp.width;
+    c.height = bmp.height;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0);
+    const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+    a = analyzeRGBA(d, bmp.width, bmp.height);
+    analysisCache.set(bmp, a);
+    return a;
+  }
+
+  // ink ของกรอบสี่เหลี่ยมหนึ่งๆ (ตัดจาก ink ของทั้งภาพ เพื่อให้ใช้รัศมี/เกณฑ์เดียวกับ Auto Scan)
+  function inkOfRect(bmp, rx, ry, rw, rh, removeWatermark = true) {
+    if (!removeWatermark) {
+      const c = crop(bmp, rx, ry, rw, rh);
+      const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, rw, rh).data;
+      return plainInk(toLum(d, rw * rh), isDarkBg(bmp));
+    }
+    const a = analyze(bmp);
+    const out = new Float32Array(rw * rh);
+    for (let y = 0; y < rh; y++) {
+      const s = (ry + y) * a.W + rx;
+      out.set(a.ink.subarray(s, s + rw), y * rw);
+    }
+    return out;
+  }
+
+  /* ---------- Render ---------- */
+
+  function renderInk(canvas, themeKey, ink, W, H) {
+    const t = THEMES[themeKey] || THEMES.original;
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.createImageData(W, H);
+    const d = img.data;
+    for (let i = 0, p = 0; p < ink.length; i += 4, p++) {
+      const a = ink[p];
+      d[i]     = t.bg[0] + (t.fg[0] - t.bg[0]) * a;
+      d[i + 1] = t.bg[1] + (t.fg[1] - t.bg[1]) * a;
+      d[i + 2] = t.bg[2] + (t.fg[2] - t.bg[2]) * a;
+      d[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  // The ink filter is used by Auto Scan and the optional legacy watermark mode.
+  function render(bmp, canvas, themeKey = 'original', useInkFilter = false) {
+    themeKey = THEMES[themeKey] ? themeKey : 'original';
+    const W = bmp.width, H = bmp.height;
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0);
+    if (themeKey === 'original' && !useInkFilter) return;
+
+    let ink;
+    if (useInkFilter) ink = analyze(bmp).ink;
+    else {
+      const src = ctx.getImageData(0, 0, W, H).data;
+      ink = plainInk(toLum(src, W * H), isDarkBg(bmp));
+    }
+    renderInk(canvas, themeKey, ink, W, H);
+  }
+
+  function crop(bmp, x, y, w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    c.getContext('2d').drawImage(bmp, x, y, w, h, 0, 0, w, h);
+    return c;
+  }
+
+  async function looksLikeChordCard(blob) {
+    const bmp = await createImageBitmap(blob);
+    const ratio = bmp.height / bmp.width;
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(bmp, 0, 0, 64, 64);
+    const d = ctx.getImageData(0, 0, 64, 64).data;
+    let sum = 0, edge = 0;
+    for (let i = 0; i < d.length; i += 4) sum += (d[i] + d[i + 1] + d[i + 2]) / 3;
+    const mean = sum / (d.length / 4);
+    const CD = CK_CONFIG.CARD_DETECT;
+    for (let i = 4; i < d.length; i += 4) edge += Math.abs(d[i] - d[i - 4]) > CD.EDGE_DIFF ? 1 : 0;
+    bmp.close();
+    const flat = mean > CD.FLAT_MEAN_MIN && mean < CD.FLAT_MEAN_MAX && edge / (d.length / 4) < CD.FLAT_EDGE_RATIO;
+    return ratio > CD.RATIO_MIN && ratio < CD.RATIO_MAX && !flat;
+  }
+
+  /* ---------- OCR ---------- */
+
+  async function getWorker() {
+    if (ocrWorker) return ocrWorker;
+    if (typeof Tesseract === 'undefined') throw new Error('Tesseract not loaded');
+    ocrWorker = await Tesseract.createWorker('eng', 1, {
+      workerPath: './libs/worker.min.js',
+      corePath: './libs/core/',
+      langPath: './libs/tessdata/',
+      gzip: true
+    });
+    await ocrWorker.setParameters({
+      tessedit_char_whitelist: CK_CONFIG.OCR.WHITELIST,
+    });
+    return ocrWorker;
+  }
+
+  // หากรอบตัวอักษรจริงของคอร์ดจาก ink map ของทั้งภาพ (พิกัดเดิม ไม่ใช่พิกัดที่ขยาย)
+  // bbox ของ Tesseract มักสูงเกินจริง (รวมช่องไฟ/เนื้อร้องบรรทัดข้างๆ) จึงไม่เอา "แถวที่มีหมึกบนสุด-ล่างสุด" ตรงๆ แต่
+  //  1) ตัดคอลัมน์ที่เป็นเส้นแนวตั้งสูงผิดปกติ (ขอบแถบสี)
+  //  2) ใช้เฉพาะก้อนหมึกที่สูงพอเป็นตัวอักษรหาแถวของบรรทัด (เศษหมึกเล็กๆ ที่มุมแถบ/บรรทัดอื่นไม่ถูกนับ)
+  //  3) เลือกช่วงแถวที่ต่อเนื่องกันเพียงช่วงเดียวที่เป็นของคอร์ดนี้
+  function tightenInkChord(ink, W, H, bbox, PAD, th = 0) {
+    const rx = Math.max(0, Math.floor(bbox.x0 - PAD));
+    const ry = Math.max(0, Math.floor(bbox.y0 - PAD));
+    const rw = Math.min(W - rx, Math.ceil(bbox.x1 - bbox.x0 + PAD * 2));
+    const rh = Math.min(H - ry, Math.ceil(bbox.y1 - bbox.y0 + PAD * 2));
+    if (rw < 3 || rh < 3) return null;
+
+    const maxRun = th > 0 ? Math.round(th * MAX_STROKE_RUN) : Infinity;
+    const tallMin = th > 0 ? Math.max(3, Math.round(th * CK_CONFIG.OCR.TALL_MIN_FACTOR)) : 3;
+
+    // 1) คอลัมน์ที่มีหมึกต่อเนื่องแนวตั้งสูงกว่าตัวอักษรคอร์ดมาก = เส้นขอบแถบสี
+    const bad = new Uint8Array(rw);
+    for (let x = 0; x < rw; x++) {
+      let run = 0;
+      for (let y = 0; y < rh; y++) {
+        if (ink[(ry + y) * W + rx + x] > INK_BIN) { if (++run > maxRun) { bad[x] = 1; break; } }
+        else run = 0;
+      }
+    }
+    const m = new Uint8Array(rw * rh);       // หมึกที่ใช้ได้
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) m[y * rw + x] = !bad[x] && ink[(ry + y) * W + rx + x] > INK_BIN ? 1 : 0;
+    }
+
+    // 2) แยกก้อนหมึก (8-connected) เก็บเฉพาะก้อนที่สูงพอ
+    const core = new Uint8Array(rw * rh);
+    const seen = new Uint8Array(rw * rh);
+    let anyCore = false;
+    for (let s0 = 0; s0 < m.length; s0++) {
+      if (!m[s0] || seen[s0]) continue;
+      const comp = [s0];
+      seen[s0] = 1;
+      let minY = rh, maxY = 0;
+      for (let i = 0; i < comp.length; i++) {
+        const p = comp[i];
+        const y = (p / rw) | 0, x = p - y * rw;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= rh) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= rw) continue;
+            const q = yy * rw + xx;
+            if (m[q] && !seen[q]) { seen[q] = 1; comp.push(q); }
+          }
+        }
+      }
+      if (maxY - minY + 1 >= tallMin) { for (const p of comp) core[p] = 1; anyCore = true; }
+    }
+    const use = anyCore ? core : m;
+
+    // 3) โปรไฟล์แถว → ช่วงแถวที่ต่อเนื่อง (ยอมเว้นว่างได้ 1 แถว) แล้วเลือกช่วงของคอร์ดนี้
+    const row = new Uint16Array(rh);
+    for (let y = 0; y < rh; y++) {
+      for (let x = 0; x < rw; x++) if (use[y * rw + x]) row[y]++;
+    }
+    const runs = [];
+    let cur = null;
+    for (let y = 0; y < rh; y++) {
+      if (!row[y]) continue;
+      if (cur && y - cur[1] - 1 <= 1) cur[1] = y;
+      else { cur = [y, y]; runs.push(cur); }
+    }
+    if (!runs.length) return null;
+
+    // เลือกช่วงที่มีหมึกมากสุด โดยให้น้ำหนัก x2 ถ้าคร่อมเส้นกลางของ bbox
+    const cy = (bbox.y0 + bbox.y1) / 2 - ry;
+    let best = null, bestScore = -1;
+    for (const r of runs) {
+      let mass = 0;
+      for (let y = r[0]; y <= r[1]; y++) mass += row[y];
+      const score = mass * (r[0] <= cy && cy <= r[1] ? 2 : 1);
+      if (score > bestScore) { bestScore = score; best = r; }
+    }
+    const top = best[0], bot = best[1];
+
+    let first = -1, last = -1;
+    for (let x = 0; x < rw; x++) {
+      for (let y = top; y <= bot; y++) {
+        if (m[y * rw + x]) { if (first < 0) first = x; last = x; break; }
+      }
+    }
+    if (first < 0) return null;
+
+    // เผื่อขอบแนวตั้งได้เฉพาะแถวที่ "ไม่มีหมึกของบรรทัดอื่น" เพื่อไม่ให้กรอบล้ำไปทับบรรทัดข้างเคียง
+    const rowHas = y => {
+      for (let x = first; x <= last; x++) if (m[y * rw + x]) return true;
+      return false;
+    };
+    let pu = 0, pd = 0;
+    while (pu < PAD && top - pu - 1 >= 0 && !rowHas(top - pu - 1)) pu++;
+    while (pd < PAD && bot + pd + 1 < rh && !rowHas(bot + pd + 1)) pd++;
+
+    const ih = bot - top + 1;
+    return {
+      x: rx + first - PAD,
+      y: ry + top - pu,
+      w: (last - first + 1) + PAD * 2,
+      h: ih + pu + pd,
+      base: ry + bot + 1,
+      ih,
+      xs: [rx + first]
+    };
+  }
+
+  function cleanWordText(raw) {
+    let t = raw.replace(/^[/()*|]+/, '').replace(/[/(*|]+$/, '').replace(/rn/g, 'm').trim();
+    if (t.endsWith(')') && !t.includes('(')) t = t.slice(0, -1).trim();
+    return t;
+  }
+
+  async function autoScanChords(bmp, extWorker = null) {
+    const W = bmp.width;
+    const H = bmp.height;
+
+    // 1) วิเคราะห์ภาพ: ink map + ความสูงตัวอักษร (ใช้ร่วมกับ render/inkOfRect ผ่านแคช)
+    const { ink, textH } = analyze(bmp);
+    const th = textH > 0 ? textH : 10;
+    const lowRes = textH > 0 && textH < LOW_RES_H;
+
+    // 2) ขยายตามความสูงตัวอักษร (ไม่ใช่ตามความกว้างภาพ) ให้ได้ ≈ TARGET_TEXT_H px
+    const SCALE = Math.max(1, Math.min(TARGET_TEXT_H / th, MAX_SCALE, MAX_SIDE / Math.max(W, H)));
+    const small = document.createElement('canvas');
+    render(bmp, small, 'original', true);
+    let cleanCanvas = small;
+    if (SCALE > 1.05) {
+      cleanCanvas = document.createElement('canvas');
+      cleanCanvas.width = Math.round(W * SCALE);
+      cleanCanvas.height = Math.round(H * SCALE);
+      const cctx = cleanCanvas.getContext('2d');
+      cctx.imageSmoothingEnabled = true;
+      cctx.imageSmoothingQuality = 'high';
+      cctx.drawImage(small, 0, 0, cleanCanvas.width, cleanCanvas.height);
+    }
+    const sx = cleanCanvas.width / W;   // อัตราส่วนจริงหลังปัดเศษ
+    const sy = cleanCanvas.height / H;
+
+    const worker = extWorker || await getWorker();
+    const { data } = await worker.recognize(cleanCanvas);
+
+    // 3) จัดคำเป็นบรรทัด (ใช้พิกัดเดิม) โดยระยะรวมบรรทัดอิงความสูงตัวอักษร
+    const lines = [];
+    const tol = th * CK_CONFIG.OCR.LINE_TOL_FACTOR;
+
+    for (const word of data.words) {
+      const text = cleanWordText(word.text);
+      if (!text) continue;
+
+      const bbox = {
+        x0: word.bbox.x0 / sx,
+        y0: word.bbox.y0 / sy,
+        x1: word.bbox.x1 / sx,
+        y1: word.bbox.y1 / sy
+      };
+      const midY = (bbox.y0 + bbox.y1) / 2;
+      let line = lines.find(l => Math.abs(l.midY - midY) < tol);
+      if (!line) { line = { midY, words: [] }; lines.push(line); }
+      line.words.push({ ...word, bbox, cleanText: text });
+    }
+
+    /* คืน overlay หนึ่งชิ้นต่อหนึ่งคอร์ด โดยบีบให้พอดีกับพิกเซลหมึกจริง
+       { x, y, w, h, base, ih, text, xs } */
+    const PAD = Math.max(2, Math.round(th * CK_CONFIG.OCR.PAD_FACTOR));
+    const overlays = [];
+    for (const line of lines) {
+      const matches = line.words.filter(item => Transpose.isChord(item.cleanText));
+      // บรรทัดต้องมีคอร์ดที่ OCR มั่นใจอย่างน้อย 1 ตัว (ตัดเนื้อร้องที่อ่านเป็นขยะ)
+      // ส่วนตัวอักษรเดี่ยวอย่าง F, G มักได้ confidence ต่ำ จึงรับเข้ามาถ้าอยู่ในบรรทัดที่ผ่านเกณฑ์แล้ว
+      if (!matches.some(item => item.confidence > MIN_CONF)) continue;
+      if (matches.length / line.words.length < CK_CONFIG.OCR.MIN_CHORD_RATIO) continue;
+
+      for (const c of matches) {
+        const tight = tightenInkChord(ink, W, H, c.bbox, PAD, th);
+        if (tight) {
+          overlays.push({ ...tight, text: c.cleanText });
+        } else {
+          // ไม่พบหมึกในกรอบ: ใช้ bbox ของ OCR แต่จำกัดความสูงไม่ให้เกินตัวอักษรจริง
+          const { x0, x1 } = c.bbox;
+          const cy = (c.bbox.y0 + c.bbox.y1) / 2;
+          const ih = Math.min(c.bbox.y1 - c.bbox.y0, th * 1.2);
+          overlays.push({
+            x: x0 - PAD,
+            y: cy - ih / 2,
+            w: (x1 - x0) + PAD * 2,
+            h: ih,
+            base: cy + ih / 2 + 1,
+            ih,
+            text: c.cleanText,
+            xs: [x0]
+          });
+        }
+      }
+    }
+    // ข้อมูลประกอบ ให้ UI เตือนผู้ใช้ได้ (array ยังใช้งานเหมือนเดิม)
+    overlays.info = { textH: th, scale: SCALE, lowRes };
+    return overlays;
+  }
+
+  return {
+    THEMES, INK_BIN, load, render, crop, isDarkBg, inkOfRect, looksLikeChordCard, autoScanChords
+  };
+})();
