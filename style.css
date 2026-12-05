@@ -43,7 +43,12 @@ input[type=search]{
   width:100%;min-height:38px;
   background:rgba(118,118,128,.24);color:var(--text);
   border:none;border-radius:10px;
-  padding:0 12px 0 36px;font:inherit;font-size:.98rem;
+  padding:0 40px 0 36px;font:inherit;font-size:.98rem;
+}
+input[type=search]::-webkit-search-cancel-button,
+input[type=search]::-webkit-search-decoration{
+  -webkit-appearance:none;
+  appearance:none;
 }
 input[type=search]::placeholder{color:var(--mute)}
 input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;cursor:pointer}
@@ -79,6 +84,24 @@ input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;cursor:po
 }
 .search-wrap{position:relative;display:flex;align-items:center;width:100%}
 .search-ico{position:absolute;left:11px;color:var(--mute);pointer-events:none}
+.search-clear{
+  position:absolute;right:8px;top:50%;transform:translateY(-50%);
+  width:26px;height:26px;min-height:0;padding:0;
+  border-radius:50%;background:rgba(118,118,128,.35);color:var(--text);
+  font-size:12px;display:flex;align-items:center;justify-content:center;
+}
+.search-clear[hidden]{display:none!important}
+.lib-cat-bar{
+  display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;
+  scrollbar-width:none;-webkit-overflow-scrolling:touch;
+}
+.lib-cat-bar[hidden]{display:none!important}
+.lib-cat-bar::-webkit-scrollbar{display:none}
+.lib-cat-bar button{
+  flex:0 0 auto;min-height:30px;padding:4px 12px;border-radius:999px;
+  background:var(--panel);color:var(--mute);font-size:.82rem;font-weight:500;white-space:nowrap;
+}
+.lib-cat-bar button.on{background:var(--accent);color:#fff;font-weight:600}
 
 #count{padding:10px 16px 6px;font-size:.82rem;font-weight:500}
 
@@ -182,7 +205,7 @@ input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;cursor:po
   backdrop-filter:saturate(180%) blur(24px);
   -webkit-backdrop-filter:saturate(180%) blur(24px);
   border:0.5px solid rgba(255,255,255,.16);
-  border-radius:14px;overflow:hidden;
+  border-radius:14px;overflow-x:hidden;overflow-y:auto;max-height:76vh;
   box-shadow:0 16px 42px rgba(0,0,0,.65);
   z-index:20;
   opacity:0;transform:scale(.92) translateY(-6px);transform-origin:top right;
@@ -199,6 +222,15 @@ input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;cursor:po
 #libMenu button:last-child{border-bottom:none}
 #libMenu button:hover,#libMenu button:active{background:rgba(255,255,255,.1)}
 #libMenu button svg{color:var(--mute);flex:0 0 auto}
+.lib-menu-sec{
+  padding:8px 16px 6px;font-size:.74rem;font-weight:600;
+  color:var(--mute);text-transform:uppercase;letter-spacing:.04em;
+  background:rgba(0,0,0,.18);border-bottom:0.5px solid var(--line);
+}
+#libCategories{display:flex;flex-direction:column}
+#libCategories button{min-height:40px;padding:9px 16px;font-size:.9rem}
+#libCategories button.on{color:var(--accent);font-weight:600}
+#libCategories button small{color:var(--mute);font-size:.78rem}
 
 /* iOS Sheet Dialogs */
 dialog{
@@ -385,11 +417,22 @@ dialog.sheet{background:#1c1c1e}
 .ac-list li small{opacity:.78;font-size:.82rem}
 
 /* Chord Editor Dialog & MIDI Dialog */
+.chord-input-wrap{position:relative;width:100%;display:flex;align-items:center}
 #chordInput{
   width:100%;min-height:46px;background:var(--panel-2);color:var(--text);
-  border:none;border-radius:10px;padding:0 14px;font:inherit;font-size:1.1rem;
+  border:none;border-radius:10px;padding:0 48px 0 14px;font:inherit;font-size:1.1rem;
 }
-.chord-chips button{min-height:36px;padding:4px 12px;font-size:.92rem;background:var(--panel-2)}
+.chord-backspace{
+  position:absolute;right:6px;top:50%;transform:translateY(-50%);
+  min-width:36px;min-height:34px;padding:0 8px;border-radius:8px;
+  background:rgba(118,118,128,.35);color:var(--text);font-size:1rem;
+}
+.chord-chips{display:flex;flex-direction:column;gap:6px;width:100%;margin:10px 0}
+.chord-chip-row{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;width:100%}
+.chord-chip-row button{
+  min-height:38px;min-width:0;padding:4px 2px;font-size:.88rem;
+  background:var(--panel-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 #settings input[type=number],.midi-grid input[type=number]{
   width:100%;min-height:38px;background:rgba(118,118,128,.22);color:var(--text);
   border:none;border-radius:8px;padding:0 10px;font:inherit;
@@ -480,7 +523,7 @@ dialog.sheet{background:#1c1c1e}
 
 #stageBar{
   position:fixed;top:0;left:0;right:0;z-index:20;
-  display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  display:flex;flex-direction:column;gap:6px;
   padding:calc(8px + env(safe-area-inset-top)) 12px 10px;
   background:rgba(28,28,30,.88);
   backdrop-filter:saturate(180%) blur(20px);
@@ -489,11 +532,21 @@ dialog.sheet{background:#1c1c1e}
   opacity:0;transform:translateY(-105%);pointer-events:none;
   transition:opacity .22s,transform .22s;max-height:55vh;overflow-y:auto;
 }
+.stage-bar-row{
+  display:flex;flex-wrap:nowrap;gap:6px;align-items:center;width:100%;min-width:0;
+}
+.stage-bar-row-1{
+  justify-content:space-between;
+}
+.stage-bar-row-2{
+  overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;
+}
+.stage-bar-row-2::-webkit-scrollbar{display:none}
 #stage:not(.zen) #stageBar{opacity:1;transform:none;pointer-events:auto}
 #stage.top-zen #stageBar{opacity:0;transform:translateY(-105%);pointer-events:none}
 #stageBar button,#stageBar select{
   min-height:34px;padding:4px 10px;font-size:.85rem;border-radius:8px;
-  background:rgba(118,118,128,.24);
+  background:rgba(118,118,128,.24);white-space:nowrap;flex:0 0 auto;
 }
 #stageBar input[type="color"]{width:34px;height:30px;padding:2px;border:0;border-radius:6px;background:transparent}
 #stageBar input[type="range"]{width:78px;accent-color:var(--accent)}
@@ -501,12 +554,12 @@ dialog.sheet{background:#1c1c1e}
 #stMetronome.on{background:var(--accent)!important;color:#fff}
 #stMetronome.beat{transform:scale(1.08);filter:brightness(1.35)}
 #stageBar .bar-back{background:transparent;color:var(--accent);font-weight:600;padding:4px 6px}
-#stageBar .grp{display:inline-flex;gap:3px;align-items:center;background:rgba(118,118,128,.16);padding:2px;border-radius:9px}
+#stageBar .grp{display:inline-flex;flex:0 0 auto;gap:3px;align-items:center;background:rgba(118,118,128,.16);padding:2px;border-radius:9px;white-space:nowrap}
 #stageBar .grp>button{flex:0 0 auto;padding:4px 9px;background:transparent;min-height:30px}
 #stageBar .grp>button:hover{background:rgba(255,255,255,.1)}
 #stageBar label{display:inline-flex;align-items:center;gap:5px;font-size:.82rem;white-space:nowrap;color:var(--text)}
-#stTitle{flex:1 1 140px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95rem;cursor:pointer}
-#stKey{min-width:64px;text-align:center;font-weight:700;color:var(--stage-accent);font-size:.88rem}
+#stTitle{flex:1 1 0;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95rem;cursor:pointer}
+#stKey{min-width:48px;text-align:center;font-weight:700;color:var(--stage-accent);font-size:.88rem;white-space:nowrap}
 #stClock.on,#stMidi.on{background:var(--accent)!important;color:#fff}
 
 #stageModeBar{
@@ -680,8 +733,10 @@ dialog.sheet{background:#1c1c1e}
 
 /* Stage Thumbnail Strip (iOS Quick Look Scrubber) */
 #stageStrip{
+  --stage-strip-item-width:52px;
+  --stage-strip-gap:8px;
   position:fixed;left:0;right:0;bottom:calc(58px + env(safe-area-inset-bottom));z-index:18;
-  display:flex;gap:8px;align-items:center;
+  display:flex;gap:var(--stage-strip-gap);align-items:center;
   padding:10px 14px calc(10px + env(safe-area-inset-bottom));
   background:rgba(28, 28, 30, 0.05);
   backdrop-filter:saturate(180%) blur(20px);
@@ -692,8 +747,9 @@ dialog.sheet{background:#1c1c1e}
 }
 #stageStrip.show{opacity:1;transform:none;pointer-events:auto}
 #stageStrip::-webkit-scrollbar{display:none}
+#stageStrip .stage-strip-spacer{flex:0 0 auto;height:1px;pointer-events:none}
 #stageStrip button{
-  flex:0 0 auto;width:52px;height:66px;padding:0;border-radius:8px;overflow:hidden;
+  flex:0 0 auto;width:var(--stage-strip-item-width);height:66px;padding:0;border-radius:8px;overflow:hidden;
   border:2px solid rgba(255,255,255,.22);background:#111;
   scroll-snap-align:center;position:relative;min-height:0;
   transition:transform .16s,border-color .16s;
@@ -731,9 +787,9 @@ dialog.sheet{background:#1c1c1e}
 @media (max-width:700px) and (orientation:portrait){
   #stageBar{gap:4px;padding:calc(6px + env(safe-area-inset-top)) 8px 8px;max-height:42vh}
   #stageBar button,#stageBar select{min-height:32px;padding:3px 7px;font-size:.78rem}
-  #stTitle{flex:1 1 100%;font-size:.88rem}
-  #stageStrip{gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
-  #stageStrip button{width:44px;height:56px}
+  #stTitle{font-size:.88rem}
+  #stageStrip{--stage-strip-item-width:44px;--stage-strip-gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+  #stageStrip button{height:56px}
 }
 
 html[data-device="phone"][data-orientation="portrait"] #stageBar{max-height:42vh}

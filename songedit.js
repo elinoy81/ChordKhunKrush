@@ -5,7 +5,7 @@
   let acItems = [], acIdx = -1;
 
   const dlg = $('#songEditDlg');
-  const iTitle = $('#seTitle'), iArtist = $('#seArtist'), iFeat = $('#seFeat');
+  const iTitle = $('#seTitle'), iArtist = $('#seArtist'), iFeat = $('#seFeat'), iCategory = $('#seCategory');
   const acList = $('#seArtistAc');
   const mergeDlg = $('#artistMergeDlg');
   const mergeSources = $('#artistMergeSources');
@@ -179,11 +179,19 @@
     $('#seBatchClear').checked = false;
     iArtist.disabled = false;
 
+    const catList = $('#seCategoryList');
+    if (catList) {
+      catList.textContent = '';
+      const cats = [...new Set(songs.map(s => normText(s.category)).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'th'));
+      cats.forEach(c => { const o = document.createElement('option'); o.value = c; catList.append(o); });
+    }
+
     if (batch) {
       $('#seHeading').textContent = I18n.t('ตั้งศิลปิน {count} เพลง', { count: editIds.length });
       $('#seFile').textContent = '';
       iArtist.value = '';
       iArtist.placeholder = I18n.t('ชื่อศิลปินที่จะใส่ให้ทุกเพลงที่เลือก');
+      if (iCategory) iCategory.value = '';
     } else {
       const m = songs.find(s => s.id === editIds[0]) || (cur && cur.id === editIds[0] ? cur : null);
       if (!m) return toast('ไม่พบเพลง');
@@ -199,10 +207,13 @@
       iArtist.value = m.artist || '';
       iArtist.placeholder = I18n.t('ชื่อศิลปิน (พิมพ์เพื่อค้นหาที่มีอยู่)');
       iFeat.value = m.feat || '';
+      if (iCategory) iCategory.value = m.category || '';
     }
     dlg.showModal();
     (batch ? iArtist : iTitle).blur();
   };
+
+  window.openTextEdit = openTextEdit;
 
   /* ---------- Text Song Content Editor ---------- */
   function openTextEdit(meta) {
@@ -247,11 +258,12 @@
     const all = await DB.allMeta();
     const byId = new Map(all.map(m => [m.id, m]));
 
-    let title, artist, feat, clear = false;
+    let title, artist, feat, category = '', clear = false;
+    category = iCategory ? normText(iCategory.value) : '';
     if (batch) {
       clear = $('#seBatchClear').checked;
       artist = normText(iArtist.value);
-      if (!clear && !artist) return toast('กรอกชื่อศิลปิน หรือติ๊กล้างชื่อศิลปิน');
+      if (!clear && !artist && !category) return toast('กรอกชื่อศิลปิน หมวดหมู่ หรือติ๊กล้างชื่อศิลปิน');
     } else {
       title = normText(iTitle.value);
       artist = normText(iArtist.value);
@@ -264,11 +276,13 @@
       if (!m) continue;
       if (batch) {
         if (clear) { delete m.artist; delete m.feat; }
-        else m.artist = artist;
+        else if (artist) m.artist = artist;
+        if (category) m.category = category;
       } else {
         m.title = title;
         if (artist) m.artist = artist; else delete m.artist;
         if (feat) m.feat = feat; else delete m.feat;
+        if (category) m.category = category; else delete m.category;
       }
       await DB.putMeta(m);
 
@@ -278,6 +292,7 @@
         c.title = m.title;
         if (m.artist) c.artist = m.artist; else delete c.artist;
         if (m.feat) c.feat = m.feat; else delete c.feat;
+        if (m.category) c.category = m.category; else delete c.category;
       }
     }
 

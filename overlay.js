@@ -359,7 +359,15 @@ function setEdit(on) {
   }
   paint();
 }
-$('#stEdit').onclick = () => setEdit(!editMode);
+$('#stEdit').onclick = () => {
+  if (cur && cur.type === 'text') {
+    if (typeof setStageQuickMenuOpen === 'function') setStageQuickMenuOpen(false);
+    if (typeof window.openTextEdit === 'function') window.openTextEdit(cur);
+    else toast('TXT ใช้ตัวแก้เนื้อเพลงและคอร์ด ไม่ใช่โหมดแก้คอร์ดบนภาพ');
+    return;
+  }
+  setEdit(!editMode);
+};
 $('#stEditDone').onclick = () => setEdit(false);
 $('#stTapSelect').onclick = () => {
   if (!editMode) return;
@@ -491,23 +499,51 @@ $('#btnBatchOcr').onclick = async () => {
 };
 
 /* ---------- In-app Chord Dialog (replaces prompt) ---------- */
-const CHORD_CHIPS = OV_CFG.CHIPS;
+const CHORD_CHIP_ROWS = Array.isArray(OV_CFG.CHIPS?.[0])
+  ? OV_CFG.CHIPS
+  : [OV_CFG.CHIPS || []];
 (() => {
   const box = $('#chordChips');
-  CHORD_CHIPS.forEach(sym => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = sym;
-    b.onclick = () => {
+  if (!box) return;
+  box.textContent = '';
+  CHORD_CHIP_ROWS.forEach(rowSyms => {
+    const row = document.createElement('div');
+    row.className = 'chord-chip-row';
+    rowSyms.forEach(sym => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = sym;
+      b.onclick = () => {
+        const inp = $('#chordInput');
+        const s = inp.selectionStart ?? inp.value.length;
+        const e = inp.selectionEnd ?? inp.value.length;
+        inp.value = inp.value.slice(0, s) + sym + inp.value.slice(e);
+        inp.focus();
+        inp.setSelectionRange(s + sym.length, s + sym.length);
+      };
+      row.append(b);
+    });
+    box.append(row);
+  });
+  const backBtn = $('#chordBackspace');
+  if (backBtn) {
+    backBtn.onclick = () => {
       const inp = $('#chordInput');
       const s = inp.selectionStart ?? inp.value.length;
       const e = inp.selectionEnd ?? inp.value.length;
-      inp.value = inp.value.slice(0, s) + sym + inp.value.slice(e);
-      inp.focus();
-      inp.setSelectionRange(s + sym.length, s + sym.length);
+      if (e > s) {
+        inp.value = inp.value.slice(0, s) + inp.value.slice(e);
+        inp.focus();
+        inp.setSelectionRange(s, s);
+      } else if (s > 0) {
+        inp.value = inp.value.slice(0, s - 1) + inp.value.slice(e);
+        inp.focus();
+        inp.setSelectionRange(s - 1, s - 1);
+      } else {
+        inp.focus();
+      }
     };
-    box.append(b);
-  });
+  }
 })();
 
 function askChord(title, initialVal = '', canDelete = false) {

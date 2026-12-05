@@ -70,6 +70,7 @@ const DB = (() => {
   return {
     open,
     allMeta: () => tx('song_metadata', 'readonly', t => t.objectStore('song_metadata').getAll()),
+    meta: id => tx('song_metadata', 'readonly', t => t.objectStore('song_metadata').get(id)),
     allImages: () => new Promise((res, rej) => {
       const t = db.transaction('song_images', 'readonly');
       const images = [];
@@ -150,11 +151,13 @@ const DB = (() => {
       t.onerror = e => { operationError = operationError || t.error || e.target.error; };
       t.onabort = () => rej(operationError || t.error || new Error('Artist merge transaction aborted'));
     }),
-    addSong: (meta, blob) => new Promise((res, rej) => {
+    addSong: (meta, blob, thumbnail) => new Promise((res, rej) => {
       meta = normalizeMeta(meta);
       let t;
       try {
-        t = db.transaction(['song_metadata', 'song_images'], 'readwrite');
+        const stores = ['song_metadata', 'song_images'];
+        if (thumbnail) stores.push('song_thumbs');
+        t = db.transaction(stores, 'readwrite');
       } catch (err) {
         rej(err);
         return;
@@ -166,6 +169,10 @@ const DB = (() => {
         try {
           const imageRequest = t.objectStore('song_images').put(blob, r.result);
           imageRequest.onerror = () => rememberError(imageRequest.error);
+          if (thumbnail) {
+            const thumbnailRequest = t.objectStore('song_thumbs').put(thumbnail, r.result);
+            thumbnailRequest.onerror = () => rememberError(thumbnailRequest.error);
+          }
         } catch (err) {
           rememberError(err);
           try { t.abort(); } catch (abortError) { rememberError(abortError); }
@@ -179,7 +186,15 @@ const DB = (() => {
     image: id => tx('song_images', 'readonly', t => t.objectStore('song_images').get(id)),
     thumb: id => tx('song_thumbs', 'readonly', t => t.objectStore('song_thumbs').get(id)),
     putThumb: (id, blob) => tx('song_thumbs', 'readwrite', t => t.objectStore('song_thumbs').put(blob, id)),
-    putMeta: m => tx('song_metadata', 'readwrite', t => t.objectStore('song_metadata').put(normalizeMeta(m))),
+    putMeta: m => new Promise((res, rej) => {
+      const stores = m.type === 'text' ? ['song_metadata', 'song_thumbs'] : ['song_metadata'];
+      const t = db.transaction(stores, 'readwrite');
+      const request = t.objectStore('song_metadata').put(normalizeMeta(m));
+      if (m.type === 'text' && m.id != null) t.objectStore('song_thumbs').delete(m.id);
+      t.oncomplete = () => res(request.result);
+      t.onerror = () => rej(t.error || request.error);
+      t.onabort = () => rej(t.error || request.error || new Error('Metadata update transaction aborted'));
+    }),
     deleteSongs: ids => new Promise(res => {
       const t = db.transaction(ALL, 'readwrite');
       for (const id of ids) ALL.forEach(n => t.objectStore(n).delete(id));
@@ -243,7 +258,8 @@ const settings = Object.assign({
   midiCh: CK_CONFIG.MIDI.DEFAULT_CHANNEL,
   midiAutoSend: true,
   showFreehandNotes: true,
-  language: 'en'
+  language: 'en',
+  activeCategory: ''
 }, savedSettings);
 settings.keys = Object.assign({ ...defaultKeys }, savedSettings.keys || {});
 settings.language = settings.language === 'th' ? 'th' : 'en';
@@ -347,38 +363,205 @@ screen.orientation?.addEventListener?.('change', updateDeviceProfile);
 const normText = s => (s || '').trim().replace(/\s+/g, ' ');
 const formatArtist = s => s.artist ? (s.feat ? `${s.artist} feat. ${s.feat}` : s.artist) : (s.feat ? `feat. ${s.feat}` : '');
 
+function songCategories() {
+  const counts = new Map();
+  let uncategorized = 0;
+  for (const s of songs) {
+    const c = normText(s.category);
+    if (c) counts.set(c, (counts.get(c) || 0) + 1);
+    else uncategorized++;
+  }
+  const items = [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0], 'th'));
+  return { items, uncategorized };
+}
+function setActiveCategory(cat) {
+  settings.activeCategory = cat || '';
+  saveSettings();
+  view = filtered();
+  render();
+  if ($('#dpad')?.open) renderDpadSuggestions();
+}
+function renderCategoryFilters() {
+  const { items, uncategorized } = songCategories();
+  const active = settings.activeCategory || '';
+  if (active && active !== '__none__' && !items.some(([name]) => name === active)) {
+    settings.activeCategory = '';
+    saveSettings();
+  }
+  const current = settings.activeCategory || '';
+
+  const menuBox = $('#libCategories');
+  if (menuBox) {
+    menuBox.textContent = '';
+    const entries = [['', I18n.t('ทั้งหมด'), songs.length], ...items.map(([name, n]) => [name, name, n])];
+    if (items.length && uncategorized) entries.push(['__none__', I18n.t('ไม่มีหมวดหมู่'), uncategorized]);
+    for (const [val, label, count] of entries) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.classList.toggle('on', current === val);
+      const sp = document.createElement('span');
+      sp.textContent = current === val ? `✓ ${label}` : label;
+      const sm = document.createElement('small');
+      sm.textContent = count;
+      b.append(sp, sm);
+      b.onclick = () => setActiveCategory(val);
+      menuBox.append(b);
+    }
+  }
+
+  const bar = $('#categoryBar');
+  if (bar) {
+    bar.textContent = '';
+    bar.hidden = !items.length && !current;
+    if (!bar.hidden) {
+      const entries = [['', `${I18n.t('ทั้งหมด')} (${songs.length})`], ...items.map(([name, n]) => [name, `${name} (${n})`])];
+      if (items.length && uncategorized) entries.push(['__none__', `${I18n.t('ไม่มีหมวดหมู่')} (${uncategorized})`]);
+      for (const [val, label] of entries) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.classList.toggle('on', current === val);
+        b.onclick = () => setActiveCategory(val);
+        bar.append(b);
+      }
+    }
+  }
+}
+
 function filtered() {
   const q = $('#search').value.trim().toLowerCase().replace(/\*/g, '');
-  const list = !q ? songs : songs.filter(s => `${s.title} ${s.artist || ''} ${s.feat || ''}`.toLowerCase().includes(q));
-  return list.sort((a, b) => a.title.localeCompare(b.title, 'th'));
+  const cat = settings.activeCategory || '';
+  let list = songs;
+  if (cat === '__none__') list = list.filter(s => !normText(s.category));
+  else if (cat) list = list.filter(s => normText(s.category) === cat);
+  if (q) list = list.filter(s => `${s.title} ${s.artist || ''} ${s.feat || ''} ${s.category || ''}`.toLowerCase().includes(q));
+  return [...list].sort((a, b) => a.title.localeCompare(b.title, 'th'));
 }
 let selMode = false; const selected = new Set();
 async function makeThumb(blob) {
-  const b = await createImageBitmap(blob), W = CK_CONFIG.UI.THUMB_WIDTH, sh = Math.min(b.height, b.width * CK_CONFIG.UI.THUMB_ASPECT_MAX);
-  const c = document.createElement('canvas'); c.width = W; c.height = Math.round(W * sh / b.width);
-  c.getContext('2d').drawImage(b, 0, 0, b.width, sh, 0, 0, c.width, c.height); b.close();
-  return new Promise(r => c.toBlob(r, 'image/jpeg', CK_CONFIG.UI.THUMB_QUALITY));
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const width = CK_CONFIG.UI.THUMB_WIDTH;
+    const height = Math.min(bitmap.height, bitmap.width * CK_CONFIG.UI.THUMB_ASPECT_MAX);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = Math.round(width * height / bitmap.width);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, bitmap.width, height, 0, 0, canvas.width, canvas.height);
+    const thumbnail = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', CK_CONFIG.UI.THUMB_QUALITY));
+    if (!thumbnail) throw new Error('Thumbnail encoding returned no image');
+    return thumbnail;
+  } finally {
+    bitmap.close();
+  }
 }
 async function getThumb(id) {
-  let t = await DB.thumb(id);
-  if (!t) {
-    const all = await DB.allMeta();
-    const meta = all.find(s => s.id === id) || songs.find(s => s.id === id) || (cur && cur.id === id ? cur : null);
-    if (meta && meta.type === 'text') {
-      t = await DocTools.makeTextThumb(meta);
-    } else {
-      const img = await DB.image(id);
-      if (!img) return null;
-      t = await makeThumb(img);
-    }
-    if (t) await DB.putThumb(id, t);
+  const stored = await DB.thumb(id);
+  if (stored) return stored;
+  const meta = await DB.meta(id);
+  if (!meta) throw new Error(`Song metadata not found for thumbnail: ${id}`);
+  let thumbnail;
+  if (meta.type === 'text') {
+    thumbnail = await DocTools.makeTextThumb(meta);
+  } else {
+    const image = await DB.image(id);
+    if (!image) throw new Error(`Song image not found for thumbnail: ${id}`);
+    thumbnail = await makeThumb(image);
   }
-  return t;
+  if (!thumbnail) throw new Error(`Thumbnail could not be generated for song: ${id}`);
+  await DB.putThumb(id, thumbnail);
+  return thumbnail;
 }
-const io = new IntersectionObserver(es => es.forEach(async en => {
-  if (!en.isIntersecting) return; io.unobserve(en.target);
-  try { const b = await getThumb(+en.target.dataset.id); if (b) { const u = URL.createObjectURL(b); en.target.onload = () => URL.revokeObjectURL(u); en.target.src = u; } } catch {}
-}), { rootMargin: CK_CONFIG.UI.IO_ROOT_MARGIN });
+const thumbQueue = new Set();
+const thumbStates = new WeakMap();
+const thumbObservers = new WeakMap();
+let activeThumbLoads = 0;
+function thumbDistance(img, root) {
+  const rect = img.getBoundingClientRect();
+  const bounds = root
+    ? root.getBoundingClientRect()
+    : { top: 0, right: window.innerWidth, bottom: window.innerHeight, left: 0 };
+  const dx = rect.right < bounds.left ? bounds.left - rect.right : rect.left > bounds.right ? rect.left - bounds.right : 0;
+  const dy = rect.bottom < bounds.top ? bounds.top - rect.bottom : rect.top > bounds.bottom ? rect.top - bounds.bottom : 0;
+  const visible = dx === 0 && dy === 0 ? 0 : 1;
+  return [visible, Math.hypot(dx, dy)];
+}
+async function displayThumb(img) {
+  const thumbnail = await getThumb(Number(img.dataset.id));
+  if (!img.isConnected) return;
+  const url = URL.createObjectURL(thumbnail);
+  try {
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error('Browser could not display the thumbnail'));
+      img.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+    img.onload = null;
+    img.onerror = null;
+  }
+}
+function pumpThumbQueue() {
+  while (activeThumbLoads < CK_CONFIG.UI.THUMB_LOAD_CONCURRENCY && thumbQueue.size) {
+    const candidates = [...thumbQueue].filter(img => img.isConnected && thumbStates.get(img) === 'queued');
+    thumbQueue.clear();
+    if (!candidates.length) break;
+    candidates.sort((a, b) => {
+      const aDistance = thumbDistance(a, thumbObservers.get(a)?.root);
+      const bDistance = thumbDistance(b, thumbObservers.get(b)?.root);
+      return aDistance[0] - bDistance[0] || aDistance[1] - bDistance[1];
+    });
+    const img = candidates.shift();
+    for (const candidate of candidates) thumbQueue.add(candidate);
+    thumbStates.set(img, 'loading');
+    thumbObservers.get(img)?.unobserve(img);
+    activeThumbLoads++;
+    displayThumb(img).then(() => {
+      thumbStates.set(img, 'loaded');
+    }).catch(err => {
+      thumbStates.set(img, 'failed');
+      if (img.isConnected) console.error('[Thumbnail] Failed to load song thumbnail', { id: img.dataset.id }, err);
+    }).finally(() => {
+      activeThumbLoads--;
+      pumpThumbQueue();
+    });
+  }
+}
+function queueThumbEntries(entries, observer) {
+  for (const entry of entries) {
+    const img = entry.target;
+    thumbObservers.set(img, observer);
+    if (!entry.isIntersecting) {
+      if (thumbStates.get(img) === 'queued') {
+        thumbQueue.delete(img);
+        thumbStates.set(img, 'idle');
+      }
+      continue;
+    }
+    if (!thumbStates.has(img) || thumbStates.get(img) === 'idle') {
+      thumbStates.set(img, 'queued');
+      thumbQueue.add(img);
+    }
+  }
+  pumpThumbQueue();
+}
+const io = new IntersectionObserver(entries => queueThumbEntries(entries, io), {
+  rootMargin: CK_CONFIG.UI.IO_ROOT_MARGIN
+});
+const observeThumb = (img, observer) => {
+  thumbStates.set(img, 'idle');
+  thumbObservers.set(img, observer);
+  observer.observe(img);
+};
+function releaseThumbObserver(observer) {
+  observer.disconnect();
+  for (const img of thumbQueue) {
+    if (thumbObservers.get(img) === observer) {
+      thumbQueue.delete(img);
+      thumbStates.set(img, 'idle');
+    }
+  }
+}
 
 async function refresh() {
   songs = await DB.allMeta();
@@ -414,10 +597,19 @@ function updateSelBar() {
   }
 }
 function render() {
+  renderCategoryFilters();
   const grid = settings.view === 'grid';
-  $('#count').textContent = I18n.t('{shown} / {total} เพลง', { shown: view.length, total: songs.length });
+  const catLabel = settings.activeCategory === '__none__'
+    ? I18n.t('ไม่มีหมวดหมู่')
+    : settings.activeCategory;
+  $('#count').textContent = catLabel
+    ? `${I18n.t('{shown} / {total} เพลง', { shown: view.length, total: songs.length })} · ${catLabel}`
+    : I18n.t('{shown} / {total} เพลง', { shown: view.length, total: songs.length });
   $('#btnView').textContent = grid ? '☰' : '▦'; $('#btnView').title = I18n.t(grid ? 'มุมมองรายการ' : 'มุมมองไอคอน');
-  const ul = $('#songList'); ul.textContent = ''; ul.classList.toggle('grid', grid);
+  const ul = $('#songList');
+  releaseThumbObserver(io);
+  ul.textContent = '';
+  ul.classList.toggle('grid', grid);
   if (!view.length) {
     const li = document.createElement('li'); li.className = 'empty';
     li.textContent = I18n.t(songs.length ? 'ไม่พบเพลงที่ค้นหา' : 'ยังไม่มีเพลง — กดปุ่ม ＋ ด้านบนเพื่อนำเข้า'); ul.append(li); return;
@@ -429,11 +621,12 @@ function render() {
 
     if (grid) {
       const th = document.createElement('div'); th.className = 'th'; const img = document.createElement('img');
-      img.dataset.id = s.id; img.alt = ''; th.append(img); li.append(th); io.observe(img);
+      img.dataset.id = s.id; img.alt = ''; th.append(img); li.append(th); observeThumb(img, io);
     }
     const meta = document.createElement('div'); meta.className = 'meta';
     const t = document.createElement('b'); t.textContent = s.title;
-    const a = document.createElement('small'); a.textContent = formatArtist(s);
+    const subParts = [formatArtist(s), normText(s.category)].filter(Boolean);
+    const a = document.createElement('small'); a.textContent = subParts.join(' · ');
     meta.append(t, a); li.append(meta);
     if (!selMode) {
       const add = document.createElement('button'); add.textContent = '+'; add.title = I18n.t('เพิ่มเข้า Setlist'); add.className = 'add';
@@ -507,21 +700,49 @@ $('#btnWipeDb').onclick = async () => {
   await DB.clearAll(); settings.setlists = []; settings.activeSL = null; saveSettings();
   $('#settings').close(); toast('ลบฐานข้อมูลแล้ว'); refresh();
 };
+const updateSearchClear = () => {
+  const btn = $('#searchClear');
+  if (btn) btn.hidden = !$('#search').value;
+};
+updateSearchClear();
 $('#search').addEventListener('input', () => {
+  updateSearchClear();
   refresh();
   updateDpadFromSearch();
+});
+$('#searchClear')?.addEventListener('click', () => {
+  $('#search').value = '';
+  updateSearchClear();
+  refresh();
+  updateDpadFromSearch();
+  $('#search').focus();
 });
 
 /* ---------- Smart import with staging preview (Images, PDF & Text/ChordPro) ---------- */
 const cleanName = n => n.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
+function extractFeat(text) {
+  const value = (text || '').trim();
+  const wrapped = value.match(/^(.*?)\s*[\(\[]\s*(?:feat\.?|ft\.?)\s+([^\)\]]+?)\s*[\)\]]\s*$/i);
+  if (wrapped) return { main: wrapped[1].trim(), feat: wrapped[2].trim() };
+  const plain = value.match(/^(.*?)\s+(?:feat\.?|ft\.?)\s+(.+)$/i);
+  if (plain) return { main: plain[1].trim(), feat: plain[2].trim() };
+  return { main: value, feat: '' };
+}
 function parseFile(f) {
   const parts = (f.webkitRelativePath || '').split('/');
-  let title = cleanName(f.name), artist = parts.length > 2 ? parts[parts.length - 2] : '';
-  const m = title.match(/^(.+?)\s+-\s+(.+)$/);           // "Artist - Title"
-  if (m && !artist) { artist = m[1]; title = m[2]; }
-  const feat = artist.match(/^(.*?)\s*(?:feat\.?|ft\.?)\s*(.+)$/i);
-  const meta = { title, artist: feat ? feat[1] : artist, sig: `${f.name}|${f.size}` };
-  if (feat) meta.feat = feat[2];
+  let title = cleanName(f.name), artist = parts.length > 2 ? parts[parts.length - 2].trim() : '';
+  const m = title.match(/^(.+?)\s+-\s+(.+)$/);           // "Title - Artist"
+  if (m) {
+    title = m[1].trim();
+    if (!artist) artist = m[2].trim();
+  }
+  const artistParsed = extractFeat(artist);
+  const titleParsed = extractFeat(title);
+  title = titleParsed.main || title;
+  artist = artistParsed.main;
+  const feat = artistParsed.feat || titleParsed.feat;
+  const meta = { title, artist, sig: `${f.name}|${f.size}` };
+  if (feat) meta.feat = feat;
 
   const ext = (f.name.split('.').pop() || '').toLowerCase();
   if (ext === 'pdf' || f.type === 'application/pdf') meta.type = 'pdf';
@@ -679,7 +900,7 @@ async function stage(files) {
       storage
     });
 
-    let savedCount = 0;
+    let savedCount = 0, thumbnailFailures = 0;
     const failures = [];
     try {
       for (let i = 0; i < pick.length; i++) {
@@ -697,7 +918,17 @@ async function stage(files) {
           } else if (r.meta.type === 'text') {
             blob = null;
           }
-          await DB.addSong({ ...r.meta }, blob);
+          let thumbnail = null;
+          try {
+            thumbnail = r.meta.type === 'text'
+              ? await DocTools.makeTextThumb(r.meta)
+              : await makeThumb(blob);
+            if (!thumbnail) throw new Error('Thumbnail encoding returned no image');
+          } catch (err) {
+            thumbnailFailures++;
+            console.warn('[Import] Song saved without a thumbnail; it will be generated when needed', fileInfo, err);
+          }
+          await DB.addSong({ ...r.meta }, blob, thumbnail);
           r.saved = true;
           r.cb.checked = false;
           savedCount++;
@@ -740,7 +971,11 @@ async function stage(files) {
       console.info('[Import] Failure details', failedNames);
     } else {
       $('#staging').close();
-      toast(I18n.t('บันทึกแล้ว {count} เพลง', { count: savedCount }));
+      toast(thumbnailFailures
+        ? I18n.t('บันทึกแล้ว {count} เพลง · สร้างภาพย่อไม่สำเร็จ {failed} รายการ — จะลองอีกครั้งเมื่อแสดง', {
+          count: savedCount, failed: thumbnailFailures
+        })
+        : I18n.t('บันทึกแล้ว {count} เพลง', { count: savedCount }));
     }
   };
 }
@@ -769,10 +1004,76 @@ document.addEventListener('drop', async e => { e.preventDefault(); stage(await c
 /* ---------- Stage view (shared by library, setlist and queue) ---------- */
 let nav = { list: [], i: -1, inserts: [] }, cur = null, fromInsert = false, stripTimer = null, showSongToken = 0;
 const stageInputLocked = () => $('#stage').classList.contains('editing') || $('#stage').classList.contains('drawing');
-const stripIO = new IntersectionObserver(es => es.forEach(async en => {
-  if (!en.isIntersecting) return; stripIO.unobserve(en.target);
-  try { const b = await getThumb(+en.target.dataset.id); if (b) { const u = URL.createObjectURL(b); en.target.onload = () => URL.revokeObjectURL(u); en.target.src = u; } } catch {}
-}), { root: $('#stageStrip'), rootMargin: CK_CONFIG.UI.LIB_STRIP_MARGIN });
+const stripIO = new IntersectionObserver(entries => queueThumbEntries(entries, stripIO), {
+  root: $('#stageStrip'),
+  rootMargin: CK_CONFIG.UI.LIB_STRIP_MARGIN
+});
+let stripWindowStart = -1, stripWindowEnd = -1;
+function stripMetrics() {
+  const strip = $('#stageStrip'), style = getComputedStyle(strip);
+  const width = parseFloat(style.getPropertyValue('--stage-strip-item-width')) || 52;
+  const gap = parseFloat(style.columnGap) || 8;
+  return { width, gap, step: width + gap };
+}
+function renderStripWindow(force = false) {
+  const strip = $('#stageStrip');
+  if (!strip) return;
+  if (nav.list.length < 2) {
+    strip.hidden = true;
+    strip.textContent = '';
+    stripWindowStart = stripWindowEnd = -1;
+    return;
+  }
+  const { gap, step } = stripMetrics();
+  const viewport = strip.clientWidth || window.innerWidth || 320;
+  const scrollLeft = strip.scrollLeft;
+  const buffer = 8;
+  const start = Math.max(0, Math.floor(scrollLeft / step) - buffer);
+  const end = Math.min(nav.list.length, Math.ceil((scrollLeft + viewport) / step) + buffer);
+  if (!force && start === stripWindowStart && end === stripWindowEnd) return;
+
+  releaseThumbObserver(stripIO);
+  const children = [];
+  if (start) {
+    const before = document.createElement('div');
+    before.className = 'stage-strip-spacer';
+    before.setAttribute('aria-hidden', 'true');
+    before.style.width = `${start * step - gap}px`;
+    children.push(before);
+  }
+  for (let idx = start; idx < end; idx++) {
+    const song = nav.list[idx];
+    const button = document.createElement('button');
+    button.dataset.index = idx;
+    button.classList.toggle('on', !fromInsert && idx === nav.i);
+    const img = document.createElement('img');
+    img.dataset.id = song.id;
+    img.alt = '';
+    const title = document.createElement('span');
+    title.textContent = song.title;
+    button.append(img, title);
+    observeThumb(img, stripIO);
+    button.onclick = event => {
+      event.stopPropagation();
+      if (stageInputLocked()) return;
+      nav.i = idx;
+      fromInsert = false;
+      showSong(nav.list[idx]);
+    };
+    children.push(button);
+  }
+  if (end < nav.list.length) {
+    const after = document.createElement('div');
+    after.className = 'stage-strip-spacer';
+    after.setAttribute('aria-hidden', 'true');
+    after.style.width = `${Math.max(0, (nav.list.length - end) * step - gap)}px`;
+    children.push(after);
+  }
+  strip.replaceChildren(...children);
+  strip.scrollLeft = scrollLeft;
+  stripWindowStart = start;
+  stripWindowEnd = end;
+}
 
 function showStrip() {
   const st = $('#stage'), strip = $('#stageStrip');
@@ -810,34 +1111,24 @@ function hideStageTopBar() {
 function renderStrip() {
   const strip = $('#stageStrip');
   if (!strip) return;
-  strip.textContent = '';
-  if (nav.list.length < 2) { strip.hidden = true; return; }
-  nav.list.forEach((s, idx) => {
-    const b = document.createElement('button');
-    b.classList.toggle('on', !fromInsert && idx === nav.i);
-    const img = document.createElement('img'); img.dataset.id = s.id; img.alt = '';
-    const sp = document.createElement('span'); sp.textContent = s.title;
-    b.append(img, sp);
-    stripIO.observe(img);
-    b.onclick = e => {
-      e.stopPropagation();
-      if (stageInputLocked()) return;
-      nav.i = idx; fromInsert = false; showSong(nav.list[idx]);
-    };
-    strip.append(b);
-  });
+  stripWindowStart = stripWindowEnd = -1;
+  const { width, step } = stripMetrics();
+  const viewport = strip.clientWidth || window.innerWidth || 320;
+  strip.scrollLeft = Math.max(0, nav.i * step - (viewport - width) / 2);
+  renderStripWindow(true);
 }
 function syncStripActive() {
   const strip = $('#stageStrip');
   if (!strip || nav.list.length < 2) return;
-  [...strip.children].forEach((b, idx) => {
-    const on = !fromInsert && idx === nav.i;
-    b.classList.toggle('on', on);
-    if (on) b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  });
+  const { width, step } = stripMetrics();
+  strip.scrollLeft = Math.max(0, nav.i * step - (strip.clientWidth - width) / 2);
+  renderStripWindow(true);
 }
 $('#stageStrip')?.addEventListener('touchstart', showStrip, { passive: true });
-$('#stageStrip')?.addEventListener('scroll', showStrip, { passive: true });
+$('#stageStrip')?.addEventListener('scroll', () => {
+  renderStripWindow();
+  showStrip();
+}, { passive: true });
 ['pointerdown', 'touchstart', 'input', 'change'].forEach(ev => {
   $('#stageBar')?.addEventListener(ev, showStrip, { passive: true });
   $('#stageModeBar')?.addEventListener(ev, showStrip, { passive: true });
@@ -933,16 +1224,12 @@ async function showSong(meta) {
   const token = ++showSongToken;
   if (typeof Metronome !== 'undefined') Metronome.stop();
   if (typeof Freehand !== 'undefined') Freehand.setMode(false);
-  let exact = meta;
-  if (meta && meta.id != null) {
-    const all = await DB.allMeta();
-    exact = all.find(m => m.id === meta.id) || meta;
-  }
+  const exact = meta && meta.id != null ? (await DB.meta(meta.id)) || meta : meta;
   if (token !== showSongToken) return;
   cur = exact;
   const textSong = cur.type === 'text';
-  $('#stEdit').disabled = textSong;
-  $('#stEdit').title = I18n.t(textSong ? 'แก้คอร์ดใช้ได้กับเพลงภาพเท่านั้น' : 'แก้คอร์ดบนภาพ');
+  $('#stEdit').disabled = false;
+  $('#stEdit').title = I18n.t(textSong ? 'แก้ไขเนื้อเพลงและคอร์ด (Text/ChordPro)' : 'แก้คอร์ดบนภาพ');
   $('#stDraw').disabled = textSong;
   $('#stDraw').title = I18n.t(textSong ? 'Freehand ใช้ได้กับเพลงภาพเท่านั้น' : 'เปิดโหมดเขียนโน้ต');
   if (curBmp) { curBmp.close(); curBmp = null; }
@@ -950,17 +1237,17 @@ async function showSong(meta) {
   if (cur.type === 'text') Freehand.load(null);
   if (cur.type !== 'text') {
     try {
-      const [blob, annotations] = await Promise.all([DB.image(meta.id), DB.annotations(meta.id)]);
+      const [blob, annotations] = await Promise.all([DB.image(cur.id), DB.annotations(cur.id)]);
       if (!blob) return toast('ไม่พบรูปภาพ');
       if (token !== showSongToken) return;
-      Freehand.load(meta.id, annotations);
+      Freehand.load(cur.id, annotations);
       const bmp = await CanvasEngine.load(blob);
       if (token !== showSongToken) { bmp.close(); return; }
       curBmp = bmp;
     } catch (err) {
       if (token !== showSongToken) return;
       console.error('[Stage] Failed to load song image', {
-        id: meta.id,
+        id: cur.id,
         type: cur.type,
         title: cur.title
       }, err);
@@ -970,22 +1257,22 @@ async function showSong(meta) {
   }
 
   const paintTask = paint();
-  $('#stTitle').textContent = `${meta.title}${meta.artist ? ' — ' + meta.artist : ''}`;
+  $('#stTitle').textContent = `${cur.title}${cur.artist ? ' — ' + cur.artist : ''}`;
   $('#stage').hidden = false;
   positionStageQuickMenu();
   if (cur.type === 'text') resetStageTextView();
   else fitStageImage();
   if (typeof updateKeyUI === 'function') updateKeyUI();
   if (typeof MidiEngine !== 'undefined') {
-    const bpm = meta.midi?.bpm || CK_CONFIG.MIDI.BPM_DEFAULT;
+    const bpm = cur.midi?.bpm || CK_CONFIG.MIDI.BPM_DEFAULT;
     MidiEngine.setBpm(bpm);
     Metronome.setBpm(bpm);
-    if (settings.midiAutoSend !== false) MidiEngine.sendSong(meta);
+    if (settings.midiAutoSend !== false) MidiEngine.sendSong(cur);
     syncStageMidiUI();
     syncMetronomeUI();
   }
-  syncStripActive();
   showStrip();
+  syncStripActive();
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
   await paintTask;
 }
@@ -1020,14 +1307,7 @@ function paint() {
     if (tx) {
       tx.hidden = false;
       tx.textContent = '';
-      const textId = cur.id;
-      return DB.allMeta().then(all => {
-        if (!cur || cur.id !== textId || cur.type !== 'text') return;
-        const exact = all.find(m => m.id === textId);
-        if (!exact) return;
-        cur.content = exact.content || '';
-        DocTools.renderTextStage(exact, tx, settings.theme);
-      });
+      DocTools.renderTextStage(cur, tx, settings.theme);
     }
   } else {
     if (tx) tx.hidden = true;
@@ -1203,7 +1483,153 @@ $('#stBack').onclick = closeStage;
 $('#stFit').onclick = fitStageImage;
 $('#stNext').onclick = () => { if (!stageInputLocked()) go(1); };
 $('#stPrev').onclick = () => { if (!stageInputLocked()) go(-1); };
-$('#stageScroll').addEventListener('dblclick', () => { if (!stageInputLocked()) $('#stage').classList.toggle('zen'); });
+let lastStageTap = null;
+let lastDoubleTapHandledAt = 0;
+let stageTouchState = null;
+
+function handleStageDoubleTap() {
+  if (stageInputLocked()) return;
+  if (cur && cur.type !== 'text' && (stageZoom > 1 || $('#stage').classList.contains('zoomed'))) {
+    fitStageImage();
+  } else {
+    $('#stage').classList.toggle('zen');
+  }
+}
+
+$('#stageScroll').addEventListener('dblclick', () => {
+  if (Date.now() - lastDoubleTapHandledAt < 450) return;
+  handleStageDoubleTap();
+});
+
+$('#stageScroll').addEventListener('wheel', e => {
+  if (!e.ctrlKey || stageInputLocked() || !cur || cur.type === 'text' || !curBmp) return;
+  e.preventDefault();
+  const rect = e.currentTarget.getBoundingClientRect();
+  setStageZoom(stageZoom * Math.exp(-e.deltaY * 0.008), e.clientX - rect.left, e.clientY - rect.top);
+}, { passive: false });
+
+$('#stageScroll').addEventListener('touchstart', e => {
+  if (stageInputLocked() || $('#stage').hidden) return;
+  if (e.touches.length === 2 && cur && cur.type !== 'text' && curBmp) {
+    const [t1, t2] = e.touches;
+    const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    if (dist > 0) {
+      stageTouchState = { type: 'pinch', startDist: dist, startZoom: stageZoom };
+      lastStageTap = null;
+      pauseAutoScrollForGesture();
+    }
+    return;
+  }
+  if (e.touches.length === 1) {
+    const t = e.touches[0];
+    const sc = e.currentTarget;
+    stageTouchState = {
+      type: 'single',
+      startX: t.clientX,
+      startY: t.clientY,
+      lastX: t.clientX,
+      lastY: t.clientY,
+      startScrollTop: sc.scrollTop,
+      startTime: Date.now(),
+      moved: false,
+      mode: null
+    };
+    pauseAutoScrollForGesture();
+  }
+}, { passive: true });
+
+$('#stageScroll').addEventListener('touchmove', e => {
+  if (!stageTouchState || stageInputLocked()) return;
+  const sc = e.currentTarget;
+  if (stageTouchState.type === 'pinch' && e.touches.length === 2) {
+    e.preventDefault();
+    const [t1, t2] = e.touches;
+    const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    if (dist > 0 && stageTouchState.startDist > 0) {
+      const rect = sc.getBoundingClientRect();
+      const focusX = (t1.clientX + t2.clientX) / 2 - rect.left;
+      const focusY = (t1.clientY + t2.clientY) / 2 - rect.top;
+      setStageZoom(stageTouchState.startZoom * (dist / stageTouchState.startDist), focusX, focusY);
+    }
+    return;
+  }
+  if (stageTouchState.type === 'single' && e.touches.length === 1) {
+    const t = e.touches[0];
+    const dx = t.clientX - stageTouchState.startX;
+    const dy = t.clientY - stageTouchState.startY;
+    const stepX = t.clientX - stageTouchState.lastX;
+    const stepY = t.clientY - stageTouchState.lastY;
+    stageTouchState.lastX = t.clientX;
+    stageTouchState.lastY = t.clientY;
+    if (!stageTouchState.moved && Math.hypot(dx, dy) > 8) {
+      stageTouchState.moved = true;
+    }
+    if (cur && cur.type !== 'text') {
+      if (stageZoom > 1) {
+        e.preventDefault();
+        sc.scrollLeft -= stepX;
+        sc.scrollTop -= stepY;
+      } else if (stageTouchState.moved) {
+        if (!stageTouchState.mode) {
+          if (Math.abs(dx) > CK_CONFIG.SWIPE.START_DX && Math.abs(dx) > Math.abs(dy) * CK_CONFIG.SWIPE.RATIO_X) {
+            stageTouchState.mode = 'swipe-x';
+          } else if (Math.abs(dy) > CK_CONFIG.SWIPE.START_Y) {
+            stageTouchState.mode = 'scroll-y';
+          }
+        }
+        if (stageTouchState.mode === 'swipe-x') {
+          e.preventDefault();
+        } else if (stageTouchState.mode === 'scroll-y') {
+          e.preventDefault();
+          sc.scrollTop -= stepY;
+        }
+      }
+    }
+  }
+}, { passive: false });
+
+$('#stageScroll').addEventListener('touchend', e => {
+  if (!stageTouchState) return;
+  const st = stageTouchState;
+  if (e.touches.length > 0) {
+    if (st.type === 'pinch' && e.touches.length === 1) stageTouchState = null;
+    return;
+  }
+  stageTouchState = null;
+  resumeAutoScrollAfterGesture();
+  if (stageInputLocked() || st.type !== 'single') return;
+  const t = e.changedTouches[0];
+  if (!t) return;
+  const dx = t.clientX - st.startX;
+  const dy = t.clientY - st.startY;
+  const dt = Date.now() - st.startTime;
+  if (!st.moved) {
+    const now = Date.now();
+    if (lastStageTap && (now - lastStageTap.time) <= 320 && Math.hypot(t.clientX - lastStageTap.x, t.clientY - lastStageTap.y) <= 28) {
+      lastStageTap = null;
+      lastDoubleTapHandledAt = now;
+      handleStageDoubleTap();
+    } else {
+      lastStageTap = { x: t.clientX, y: t.clientY, time: now };
+    }
+    return;
+  }
+  lastStageTap = null;
+  if (stageZoom === 1) {
+    if (st.mode === 'swipe-x' && Math.abs(dx) >= CK_CONFIG.SWIPE.COMMIT_X && dt <= CK_CONFIG.SWIPE.MAX_MS_X &&
+        Math.abs(dx) > Math.abs(dy) * CK_CONFIG.SWIPE.COMMIT_RATIO_X) {
+      go(dx < 0 ? 1 : -1);
+    } else if (st.startScrollTop <= 0 && dy >= CK_CONFIG.SWIPE.COMMIT_Y && dt <= CK_CONFIG.SWIPE.MAX_MS_Y &&
+        Math.abs(dy) > Math.abs(dx) * CK_CONFIG.SWIPE.COMMIT_RATIO_Y) {
+      closeStage();
+    }
+  }
+}, { passive: true });
+
+$('#stageScroll').addEventListener('touchcancel', () => {
+  stageTouchState = null;
+  resumeAutoScrollAfterGesture();
+}, { passive: true });
 history.pushState(null, '', location.href);
 addEventListener('popstate', () => { history.pushState(null, '', location.href); if (!$('#stage').hidden) closeStage(); });
 
@@ -1944,6 +2370,7 @@ function validateBackupSettings(value) {
     midiCh: Number.isInteger(value.midiCh) ? Math.min(16, Math.max(1, value.midiCh)) : CK_CONFIG.MIDI.DEFAULT_CHANNEL,
     midiAutoSend: value.midiAutoSend !== false,
     language: value.language === 'th' ? 'th' : 'en',
+    activeCategory: typeof value.activeCategory === 'string' ? value.activeCategory : '',
     view: value.view === 'grid' ? 'grid' : 'list',
     setlists: [],
     activeSL: null,
@@ -2265,11 +2692,7 @@ $('#stageScrim')?.addEventListener('click', () => $('#stage').classList.add('zen
     preview.style.left = direction > 0 ? '100%' : '-100%';
     if (!meta) return;
     previewTask = (async () => {
-      let exact = meta;
-      if (meta.id != null) {
-        const all = await DB.allMeta();
-        exact = all.find(song => song.id === meta.id) || meta;
-      }
+      const exact = meta.id != null ? (await DB.meta(meta.id)) || meta : meta;
       if (token !== previewToken) return false;
       if (exact.type === 'text') {
         DocTools.renderTextStage(exact, previewText, settings.theme);

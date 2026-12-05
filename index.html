@@ -34,7 +34,9 @@
     <div class="search-wrap">
       <svg class="search-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
       <input id="search" type="search" placeholder="ค้นหาชื่อเพลง / ศิลปิน" data-i18n-placeholder="ค้นหาชื่อเพลง / ศิลปิน" autocomplete="off">
+      <button id="searchClear" type="button" class="search-clear" title="ล้างคำค้น" data-i18n-title="ล้างคำค้น" aria-label="ล้างคำค้น" hidden>✕</button>
     </div>
+    <div id="categoryBar" class="lib-cat-bar" hidden></div>
   </header>
   <div id="count" class="muted"></div>
   <ul id="songList"></ul>
@@ -71,6 +73,8 @@
     <span data-i18n-text="ตั้งค่า">ตั้งค่า</span>
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
   </button>
+  <div class="lib-menu-sec" data-i18n-text="หมวดหมู่">หมวดหมู่</div>
+  <div id="libCategories" role="group" aria-label="หมวดหมู่เพลง" data-i18n-aria-label="หมวดหมู่เพลง"></div>
 </aside>
 
 <dialog id="importDlg" class="sheet">
@@ -215,19 +219,33 @@
   </div>
   <div id="stageStrip" hidden></div>
   <aside id="stageBar">
-    <button id="stBack" class="bar-back" data-i18n-text="‹ คลังเพลง">‹ คลังเพลง</button>
-    <div id="stTitle"></div>
-    <button id="stFit" hidden data-i18n-text="พอดีจอ">พอดีจอ</button>
-    <div class="grp"><button id="stPrev">◀</button><button id="stNext">▶</button></div>
-    <button id="stQueue" data-i18n-text="แทรกคิว">แทรกคิว</button>
-    <div class="grp"><button id="stDown">−1</button><span id="stKey">—</span><button id="stUp">+1</button></div>
-    <div class="grp">    <button id="stReset" data-i18n-text="คีย์เดิม">คีย์เดิม</button><button id="stFlat">♯/♭</button><button id="stFsDown">A−</button><button id="stFsUp">A+</button></div>
-    <div class="grp" id="stMetronomeGroup">
-      <button id="stMetronome" title="เริ่ม/หยุด Metronome" data-i18n-title="เริ่ม/หยุด Metronome">▶︎ Metronome</button>
-      <button id="stTempoDown" title="ลด BPM" data-i18n-title="ลด BPM">−</button>
-      <span id="stTempo" aria-live="polite">120 BPM</span>
-      <button id="stTempoUp" title="เพิ่ม BPM" data-i18n-title="เพิ่ม BPM">+</button>
-      <button id="stTap" title="แตะตามจังหวะเพื่อกำหนด BPM" data-i18n-title="แตะตามจังหวะเพื่อกำหนด BPM">Tap</button>
+    <div class="stage-bar-row stage-bar-row-1">
+      <button id="stBack" class="bar-back" data-i18n-text="‹ คลังเพลง">‹ คลังเพลง</button>
+      <button id="stPrev" title="เพลงก่อนหน้า" data-i18n-title="เพลงก่อนหน้า">◀</button>
+      <div id="stTitle"></div>
+      <button id="stNext" title="เพลงถัดไป" data-i18n-title="เพลงถัดไป">▶</button>
+      <button id="stFit" hidden data-i18n-text="พอดีจอ">พอดีจอ</button>
+      <button id="stQueue" data-i18n-text="แทรกคิว">แทรกคิว</button>
+    </div>
+    <div class="stage-bar-row stage-bar-row-2">
+      <div class="grp">
+        <button id="stDown">−1</button>
+        <span id="stKey">—</span>
+        <button id="stUp">+1</button>
+      </div>
+      <div class="grp">
+        <button id="stReset" data-i18n-text="คีย์เดิม">คีย์เดิม</button>
+        <button id="stFlat">♯/♭</button>
+        <button id="stFsDown">A−</button>
+        <button id="stFsUp">A+</button>
+      </div>
+      <div class="grp" id="stMetronomeGroup">
+        <button id="stMetronome" title="เริ่ม/หยุด Metronome" data-i18n-title="เริ่ม/หยุด Metronome">▶︎ Metronome</button>
+        <button id="stTempoDown" title="ลด BPM" data-i18n-title="ลด BPM">−</button>
+        <span id="stTempo" aria-live="polite">120 BPM</span>
+        <button id="stTempoUp" title="เพิ่ม BPM" data-i18n-title="เพิ่ม BPM">+</button>
+        <button id="stTap" title="แตะตามจังหวะเพื่อกำหนด BPM" data-i18n-title="แตะตามจังหวะเพื่อกำหนด BPM">Tap</button>
+      </div>
     </div>
   </aside>
   <aside id="stageModeBar" aria-label="เมนูเครื่องมือด้านล่าง" data-i18n-aria-label="เมนูเครื่องมือด้านล่าง">
@@ -347,8 +365,11 @@
     <h3 id="chordDlgTitle" data-i18n-text="ตรวจคอร์ด">ตรวจคอร์ด</h3>
     <button id="chordOk" class="dlg-done" data-i18n-text="บันทึก">บันทึก</button>
   </div>
-  <input id="chordInput" type="text" placeholder="เช่น Am7 G/B Cmaj7 F7-9" data-i18n-placeholder="เช่น Am7 G/B Cmaj7 F7-9" autocomplete="off" spellcheck="false">
-  <div id="chordChips" class="row chord-chips"></div>
+  <div class="chord-input-wrap">
+    <input id="chordInput" type="text" placeholder="เช่น Am7 G/B Cmaj7 F7-9" data-i18n-placeholder="เช่น Am7 G/B Cmaj7 F7-9" autocomplete="off" spellcheck="false">
+    <button id="chordBackspace" type="button" class="chord-backspace" title="ลบตัวอักษร" data-i18n-title="ลบตัวอักษร" aria-label="ลบตัวอักษร">⌫</button>
+  </div>
+  <div id="chordChips" class="chord-chips"></div>
   <div class="row">
     <button id="chordDel" class="danger flex-1" hidden data-i18n-text="ลบกล่องนี้">ลบกล่องนี้</button>
   </div>
@@ -431,6 +452,12 @@
     <div id="seFeatWrap">
       <label for="seFeat" data-i18n-text="Feat. (ถ้ามี)">Feat. (ถ้ามี)</label>
       <input id="seFeat" type="text" placeholder="เช่น Bodyslam, F.HERO" data-i18n-placeholder="เช่น Bodyslam, F.HERO" autocomplete="off">
+    </div>
+
+    <div id="seCategoryWrap">
+      <label for="seCategory" data-i18n-text="หมวดหมู่">หมวดหมู่</label>
+      <input id="seCategory" type="text" list="seCategoryList" placeholder="เช่น สตริง, ลูกทุ่ง, สากล" data-i18n-placeholder="เช่น สตริง, ลูกทุ่ง, สากล" autocomplete="off">
+      <datalist id="seCategoryList"></datalist>
     </div>
 
     <label id="seBatchClearWrap" hidden>

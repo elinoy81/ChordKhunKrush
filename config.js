@@ -17,6 +17,7 @@ const CK_CONFIG = {
     THUMB_WIDTH: 240,
     THUMB_QUALITY: 0.7,
     THUMB_ASPECT_MAX: 1.1,
+    THUMB_LOAD_CONCURRENCY: 3,
     IO_ROOT_MARGIN: '300px',
     LIB_STRIP_MARGIN: '200px',
     LONG_PRESS_MS: 500,
@@ -112,7 +113,11 @@ const CK_CONFIG = {
     FS_MIN: 0.5,
     FS_MAX: 2,
     FS_STEP: 0.05,
-    CHIPS: ['#', 'b', 'm', '7', 'maj7', 'm7b5', '/', '-', '+', '°']
+    CHIPS: [
+      ['A', 'B', 'C', 'D', 'E', 'F', 'G', '/'],
+      ['#', 'b', 'm', 'maj', 'add', 'dim', 'sus', 'aug'],
+      ['2', '4', '5', '6', '7', '9', '11', '13']
+    ]
   },
 
   IMPORT: {
@@ -137,8 +142,8 @@ const CK_CONFIG = {
     LOOKAHEAD_MS: 25,
     SCHEDULE_MS: 100,
     CLICK_FREQUENCY: 1200,
-    CLICK_DURATION: 0.045,
-    CLICK_GAIN: 0.18,
+    CLICK_DURATION: 0.055,
+    CLICK_GAIN: 0.65,
     TAP_RESET_MS: 2000
   },
 
