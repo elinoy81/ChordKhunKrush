@@ -10,6 +10,13 @@ const CK_CONFIG = {
     STORES: ['song_metadata', 'song_images', 'song_thumbs', 'song_annotations']
   },
   STORAGE_KEY: 'ck_settings',
+  PADDLE_OCR: {
+    MODULE_URL: './libs/paddleocr/paddleocr.bundle.mjs',
+    WORKER_URL: './libs/paddleocr/worker-entry.js',
+    WASM_PATHS: './libs/onnxruntime/',
+    DETECTION_MODEL_URL: './libs/paddleocr/models/PP-OCRv5_mobile_det_onnx_infer.tar',
+    RECOGNITION_MODEL_URL: './libs/paddleocr/models/PP-OCRv5_mobile_rec_onnx_infer.tar'
+  },
 
   UI: {
     TOAST_MS: 2200,
@@ -17,9 +24,11 @@ const CK_CONFIG = {
     THUMB_WIDTH: 240,
     THUMB_QUALITY: 0.7,
     THUMB_ASPECT_MAX: 1.1,
-    THUMB_LOAD_CONCURRENCY: 3,
+    THUMB_LOAD_CONCURRENCY: 2,
     IO_ROOT_MARGIN: '300px',
-    LIB_STRIP_MARGIN: '200px',
+    LIB_STRIP_MARGIN: '64px',
+    THUMB_CACHE_LIMIT: 96,
+    STRIP_SCROLL_DEBOUNCE_MS: 80,
     LONG_PRESS_MS: 500,
     SCROLL_INTERVAL_MS: 30,
     SCROLL_SPEED_SCALE: 0.25,
@@ -87,16 +96,12 @@ const CK_CONFIG = {
 
   OCR: {
     MIN_CONF: 50,
-    TARGET_TEXT_H: 30,
-    MAX_SCALE: 3,
-    MAX_SIDE: 4096,
     LOW_RES_H: 7,
     MAX_STROKE_RUN: 1.3,
-    LINE_TOL_FACTOR: 0.9,
     MIN_CHORD_RATIO: 0.5,
     PAD_FACTOR: 0.3,
     TALL_MIN_FACTOR: 0.55,
-    WHITELIST: 'ABCDEFGabcdefgmajindugs0123456789#b/()+-° '
+    LINE_SCALE: 2
   },
 
   OVERLAY: {

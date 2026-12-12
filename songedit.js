@@ -187,7 +187,7 @@
     }
 
     if (batch) {
-      $('#seHeading').textContent = I18n.t('ตั้งศิลปิน {count} เพลง', { count: editIds.length });
+      $('#seHeading').textContent = I18n.t('แก้ไข {count} เพลง', { count: editIds.length });
       $('#seFile').textContent = '';
       iArtist.value = '';
       iArtist.placeholder = I18n.t('ชื่อศิลปินที่จะใส่ให้ทุกเพลงที่เลือก');

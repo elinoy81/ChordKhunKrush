@@ -1,4 +1,4 @@
-const CACHE = 'chordkhun-v26';
+const CACHE = 'chordkhun-v27';
 const ASSETS = [
   './',
   './index.html',
@@ -20,6 +20,12 @@ const ASSETS = [
   './libs/pdf/pdf.min.js',
   './libs/pdf/pdf.worker.min.js',
   './libs/zip.min.js',
+  './libs/paddleocr/paddleocr.bundle.mjs',
+  './libs/paddleocr/worker-entry.js',
+  './libs/paddleocr/models/PP-OCRv5_mobile_det_onnx_infer.tar',
+  './libs/paddleocr/models/PP-OCRv5_mobile_rec_onnx_infer.tar',
+  './libs/onnxruntime/ort-wasm-simd-threaded.jsep.mjs',
+  './libs/onnxruntime/ort-wasm-simd-threaded.jsep.wasm',
   './i18n.js'
 ];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS))); self.skipWaiting(); });

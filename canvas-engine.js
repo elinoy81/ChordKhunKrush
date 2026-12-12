@@ -8,14 +8,9 @@ const CanvasEngine = (() => {
   const INK_BIN       = CK_CONFIG.INK.BIN;
   const MIN_CONF      = CK_CONFIG.OCR.MIN_CONF;
 
-  // พารามิเตอร์ที่อิงกับ "ความสูงตัวอักษร" ไม่ใช่ขนาดภาพ
-  const TARGET_TEXT_H = CK_CONFIG.OCR.TARGET_TEXT_H;
-  const MAX_SCALE     = CK_CONFIG.OCR.MAX_SCALE;
-  const MAX_SIDE      = CK_CONFIG.OCR.MAX_SIDE;
   const LOW_RES_H     = CK_CONFIG.OCR.LOW_RES_H;
   const MAX_STROKE_RUN = CK_CONFIG.OCR.MAX_STROKE_RUN;
 
-  let ocrWorker = null;
   const analysisCache = new WeakMap();   // bmp -> { ink, textH, r, W, H }
 
   async function load(blob) {
@@ -264,25 +259,8 @@ const CanvasEngine = (() => {
     return ratio > CD.RATIO_MIN && ratio < CD.RATIO_MAX && !flat;
   }
 
-  /* ---------- OCR ---------- */
-
-  async function getWorker() {
-    if (ocrWorker) return ocrWorker;
-    if (typeof Tesseract === 'undefined') throw new Error('Tesseract not loaded');
-    ocrWorker = await Tesseract.createWorker('eng', 1, {
-      workerPath: './libs/worker.min.js',
-      corePath: './libs/core/',
-      langPath: './libs/tessdata/',
-      gzip: true
-    });
-    await ocrWorker.setParameters({
-      tessedit_char_whitelist: CK_CONFIG.OCR.WHITELIST,
-    });
-    return ocrWorker;
-  }
-
   // หากรอบตัวอักษรจริงของคอร์ดจาก ink map ของทั้งภาพ (พิกัดเดิม ไม่ใช่พิกัดที่ขยาย)
-  // bbox ของ Tesseract มักสูงเกินจริง (รวมช่องไฟ/เนื้อร้องบรรทัดข้างๆ) จึงไม่เอา "แถวที่มีหมึกบนสุด-ล่างสุด" ตรงๆ แต่
+  // bbox ของ OCR อาจสูงเกินจริง (รวมช่องไฟ/เนื้อร้องบรรทัดข้างๆ) จึงไม่เอา "แถวที่มีหมึกบนสุด-ล่างสุด" ตรงๆ แต่
   //  1) ตัดคอลัมน์ที่เป็นเส้นแนวตั้งสูงผิดปกติ (ขอบแถบสี)
   //  2) ใช้เฉพาะก้อนหมึกที่สูงพอเป็นตัวอักษรหาแถวของบรรทัด (เศษหมึกเล็กๆ ที่มุมแถบ/บรรทัดอื่นไม่ถูกนับ)
   //  3) เลือกช่วงแถวที่ต่อเนื่องกันเพียงช่วงเดียวที่เป็นของคอร์ดนี้
@@ -394,12 +372,69 @@ const CanvasEngine = (() => {
   }
 
   function cleanWordText(raw) {
-    let t = raw.replace(/^[/()*|]+/, '').replace(/[/(*|]+$/, '').replace(/rn/g, 'm').trim();
+    let t = String(raw).normalize('NFKC').replace(/^[/()*|]+/, '').replace(/[/(*|]+$/, '').replace(/rn/g, 'm').trim();
     if (t.endsWith(')') && !t.includes('(')) t = t.slice(0, -1).trim();
     return t;
   }
 
-  async function autoScanChords(bmp, extWorker = null) {
+  function findInkRows(ink, W, H, textH) {
+    const projection = new Uint32Array(H);
+    for (let y = 0; y < H; y++) {
+      const start = y * W;
+      for (let x = 0; x < W; x++) {
+        if (ink[start + x] > INK_BIN) projection[y]++;
+      }
+    }
+
+    const minInk = Math.max(1, Math.min(12, Math.round(Math.max(2, textH * 0.15))));
+    const runs = [];
+    let start = -1, last = -1;
+    for (let y = 0; y < H; y++) {
+      const horizontalRule = projection[y] > W * 0.8;
+      if (projection[y] >= minInk && !horizontalRule) {
+        if (start < 0) start = y;
+        last = y;
+      } else if (last >= start && start >= 0) {
+        runs.push({ y: start, h: last - start + 1 });
+        start = -1;
+      }
+    }
+    if (start >= 0 && last >= start) runs.push({ y: start, h: last - start + 1 });
+
+    const rows = [];
+    for (const run of runs) {
+      const previous = rows[rows.length - 1];
+      if (!previous) { rows.push({ ...run }); continue; }
+      const gap = run.y - (previous.y + previous.h);
+      const smallerHeight = Math.min(previous.h, run.h);
+      const largerHeight = Math.max(previous.h, run.h);
+      const mergeGap = smallerHeight <= largerHeight * 0.25
+        ? Math.max(4, Math.min(18, Math.round(largerHeight * 0.3)))
+        : Math.max(2, Math.round(smallerHeight * 0.15));
+      if (gap <= mergeGap) previous.h = run.y + run.h - previous.y;
+      else rows.push({ ...run });
+    }
+
+    const pad = Math.max(2, Math.min(12, Math.round(textH * 0.35)));
+    return rows.map(row => ({
+      y: Math.max(0, row.y - pad),
+      h: Math.min(H, row.y + row.h + pad) - Math.max(0, row.y - pad)
+    })).filter(row => row.h >= 3);
+  }
+
+  function sectionWord(text) {
+    const value = String(text).normalize('NFKC').toLowerCase().replace(/[^a-z]/g, '');
+    if (!value) return false;
+    if (/^intro/.test(value) || /^intr/.test(value)) return true;
+    if (/^instru/.test(value) || /^inst(rument)?/.test(value)) return true;
+    if (/^outro/.test(value) || /^outtro/.test(value) || /^outa?ro/.test(value)) return true;
+    return /^solo/.test(value);
+  }
+
+  async function autoScanChords(bmp, worker) {
+    if (!worker || typeof worker.recognize !== 'function') {
+      throw new Error('PaddleOCR worker is required');
+    }
     const W = bmp.width;
     const H = bmp.height;
 
@@ -407,82 +442,81 @@ const CanvasEngine = (() => {
     const { ink, textH } = analyze(bmp);
     const th = textH > 0 ? textH : 10;
     const lowRes = textH > 0 && textH < LOW_RES_H;
-
-    // 2) ขยายตามความสูงตัวอักษร (ไม่ใช่ตามความกว้างภาพ) ให้ได้ ≈ TARGET_TEXT_H px
-    const SCALE = Math.max(1, Math.min(TARGET_TEXT_H / th, MAX_SCALE, MAX_SIDE / Math.max(W, H)));
-    const small = document.createElement('canvas');
-    render(bmp, small, 'original', true);
-    let cleanCanvas = small;
-    if (SCALE > 1.05) {
-      cleanCanvas = document.createElement('canvas');
-      cleanCanvas.width = Math.round(W * SCALE);
-      cleanCanvas.height = Math.round(H * SCALE);
-      const cctx = cleanCanvas.getContext('2d');
-      cctx.imageSmoothingEnabled = true;
-      cctx.imageSmoothingQuality = 'high';
-      cctx.drawImage(small, 0, 0, cleanCanvas.width, cleanCanvas.height);
-    }
-    const sx = cleanCanvas.width / W;   // อัตราส่วนจริงหลังปัดเศษ
-    const sy = cleanCanvas.height / H;
-
-    const worker = extWorker || await getWorker();
-    const { data } = await worker.recognize(cleanCanvas);
-
-    // 3) จัดคำเป็นบรรทัด (ใช้พิกัดเดิม) โดยระยะรวมบรรทัดอิงความสูงตัวอักษร
-    const lines = [];
-    const tol = th * CK_CONFIG.OCR.LINE_TOL_FACTOR;
-
-    for (const word of data.words) {
-      const text = cleanWordText(word.text);
-      if (!text) continue;
-
-      const bbox = {
-        x0: word.bbox.x0 / sx,
-        y0: word.bbox.y0 / sy,
-        x1: word.bbox.x1 / sx,
-        y1: word.bbox.y1 / sy
-      };
-      const midY = (bbox.y0 + bbox.y1) / 2;
-      let line = lines.find(l => Math.abs(l.midY - midY) < tol);
-      if (!line) { line = { midY, words: [] }; lines.push(line); }
-      line.words.push({ ...word, bbox, cleanText: text });
-    }
-
-    /* คืน overlay หนึ่งชิ้นต่อหนึ่งคอร์ด โดยบีบให้พอดีกับพิกเซลหมึกจริง
-       { x, y, w, h, base, ih, text, xs } */
+    const preserveSourceImage = worker.preserveSourceImage === true;
     const PAD = Math.max(2, Math.round(th * CK_CONFIG.OCR.PAD_FACTOR));
+    const lineScale = CK_CONFIG.OCR.LINE_SCALE;
+    const rows = findInkRows(ink, W, H, th);
+    const source = document.createElement('canvas');
+    render(bmp, source, 'original', !preserveSourceImage);
     const overlays = [];
-    for (const line of lines) {
-      const matches = line.words.filter(item => Transpose.isChord(item.cleanText));
-      // บรรทัดต้องมีคอร์ดที่ OCR มั่นใจอย่างน้อย 1 ตัว (ตัดเนื้อร้องที่อ่านเป็นขยะ)
-      // ส่วนตัวอักษรเดี่ยวอย่าง F, G มักได้ confidence ต่ำ จึงรับเข้ามาถ้าอยู่ในบรรทัดที่ผ่านเกณฑ์แล้ว
-      if (!matches.some(item => item.confidence > MIN_CONF)) continue;
-      if (matches.length / line.words.length < CK_CONFIG.OCR.MIN_CHORD_RATIO) continue;
+    let rawFallbackRows = 0;
+    const mapWords = (data, row) => (data.words || []).map(word => {
+      const bbox = {
+        x0: word.bbox.x0 / lineScale,
+        y0: word.bbox.y0 / lineScale + row.y,
+        x1: word.bbox.x1 / lineScale,
+        y1: word.bbox.y1 / lineScale + row.y
+      };
+      const rawText = String(word.text || '').normalize('NFKC').trim();
+      return { ...word, rawText, cleanText: cleanWordText(rawText), bbox };
+    }).filter(word => word.rawText && [word.bbox.x0, word.bbox.y0, word.bbox.x1, word.bbox.y1].every(Number.isFinite))
+      .sort((a, b) => a.bbox.x0 - b.bbox.x0);
 
-      for (const c of matches) {
-        const tight = tightenInkChord(ink, W, H, c.bbox, PAD, th);
+    for (const row of rows) {
+      const rowCanvas = document.createElement('canvas');
+      rowCanvas.width = W * lineScale;
+      rowCanvas.height = row.h * lineScale;
+      const ctx = rowCanvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, row.y, W, row.h, 0, 0, rowCanvas.width, rowCanvas.height);
+      let result = await worker.recognize(rowCanvas);
+      let words = mapWords(result.data, row);
+      let matches = words.filter(word =>
+        !sectionWord(word.rawText) &&
+        Transpose.isChord(word.cleanText)
+      );
+      if (!preserveSourceImage && !matches.length) {
+        const originalRow = document.createElement('canvas');
+        originalRow.width = rowCanvas.width;
+        originalRow.height = rowCanvas.height;
+        const originalContext = originalRow.getContext('2d');
+        originalContext.imageSmoothingEnabled = true;
+        originalContext.imageSmoothingQuality = 'high';
+        originalContext.drawImage(bmp, 0, row.y, W, row.h, 0, 0, originalRow.width, originalRow.height);
+        result = await worker.recognize(originalRow);
+        words = mapWords(result.data, row);
+        matches = words.filter(word =>
+          !sectionWord(word.rawText) &&
+          Transpose.isChord(word.cleanText)
+        );
+        if (words.length) rawFallbackRows++;
+      }
+      if (!matches.some(word => word.confidence > MIN_CONF)) continue;
+      const chordCandidates = words.filter(word => !sectionWord(word.rawText));
+      if (matches.length / Math.max(1, chordCandidates.length) < CK_CONFIG.OCR.MIN_CHORD_RATIO) continue;
+
+      for (const chord of matches) {
+        const tight = tightenInkChord(ink, W, H, chord.bbox, PAD, th);
         if (tight) {
-          overlays.push({ ...tight, text: c.cleanText });
+          overlays.push({ ...tight, text: chord.cleanText });
         } else {
-          // ไม่พบหมึกในกรอบ: ใช้ bbox ของ OCR แต่จำกัดความสูงไม่ให้เกินตัวอักษรจริง
-          const { x0, x1 } = c.bbox;
-          const cy = (c.bbox.y0 + c.bbox.y1) / 2;
-          const ih = Math.min(c.bbox.y1 - c.bbox.y0, th * 1.2);
+          const { x0, y0, x1, y1 } = chord.bbox;
+          const ih = Math.min(y1 - y0, th * 1.2);
           overlays.push({
-            x: x0 - PAD,
-            y: cy - ih / 2,
-            w: (x1 - x0) + PAD * 2,
-            h: ih,
-            base: cy + ih / 2 + 1,
+            x: Math.max(0, x0 - PAD),
+            y: Math.max(0, y0 - PAD),
+            w: Math.min(W - Math.max(0, x0 - PAD), x1 - x0 + PAD * 2),
+            h: Math.min(H - Math.max(0, y0 - PAD), ih + PAD * 2),
+            base: y0 + ih + 1,
             ih,
-            text: c.cleanText,
+            text: chord.cleanText,
             xs: [x0]
           });
         }
       }
     }
-    // ข้อมูลประกอบ ให้ UI เตือนผู้ใช้ได้ (array ยังใช้งานเหมือนเดิม)
-    overlays.info = { textH: th, scale: SCALE, lowRes };
+    overlays.info = { textH: th, scale: lineScale, lowRes, rows: rows.length, rawFallbackRows };
     return overlays;
   }
 

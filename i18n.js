@@ -11,6 +11,7 @@ const I18n = (() => {
     'เมนูเพิ่มเติม': 'More options',
     'ค้นหาชื่อเพลง / ศิลปิน': 'Search songs / artists',
     'ทั้งหมด': 'Select all',
+    'ยกเลิกเลือก': 'Deselect all',
     'แก้ไข': 'Edit',
     'ลบ': 'Delete',
     'เสร็จสิ้น': 'Done',
@@ -61,7 +62,7 @@ const I18n = (() => {
     'ศิลปิน': 'Artist',
     'รวมชื่อศิลปิน': 'Merge artist names',
     'ล้างข้อมูล / ทดสอบ (ช่วงทดสอบ)': 'Data cleanup / testing (test phase)',
-    '🔍 ทดสอบ Auto Scan ทั้งคลัง': '🔍 Test Auto Scan for the entire library',
+    '🔍 ทดสอบ PaddleOCR ทั้งคลัง': '🔍 Test PaddleOCR for the entire library',
     'ล้างคอร์ดและคีย์ทุกเพลง': 'Clear chords and keys from all songs',
     'ลบฐานข้อมูลทั้งหมด': 'Delete all database data',
     'สำรองข้อมูล': 'Back up data',
@@ -76,6 +77,23 @@ const I18n = (() => {
     'เมนูเครื่องมือด้านล่าง': 'Bottom tools',
     'แก้คอร์ด': 'Edit chords',
     '👆 แตะเลือก': '👆 Tap select',
+    '🔗 รวมกรอบ': '🔗 Merge boxes',
+    'เลือกกรอบคอร์ดในแถวเดียวกันเพื่ออ่านรวมกัน': 'Select chord boxes on the same row to read them together',
+    '🔗 รวมและอ่าน {count}': '🔗 Merge & read ({count})',
+    'ยกเลิกเลือกกรอบรวม': 'Cancelled box selection',
+    'แตะเลือกกรอบคอร์ดอย่างน้อย 2 กรอบ': 'Tap at least 2 chord boxes to select them',
+    'รวมได้เฉพาะกรอบคอร์ดในแถวเดียวกัน': 'Only chord boxes on the same row can be merged',
+    'แยกกรอบคอร์ดไม่ครบ — ปรับข้อความหรือเลือกกรอบใหม่': 'Could not split all chord boxes — adjust the text or select boxes again',
+    'กรอบที่รวมแก้ได้ครั้งละหนึ่งคอร์ด': 'Merged boxes can be edited one chord at a time',
+    'รวมกรอบแล้ว แก้คอร์ดแต่ละตัวได้แยกกัน': 'Boxes merged; each chord can still be edited individually',
+    'รวมกรอบไม่สำเร็จ: {error}': 'Could not merge boxes: {error}',
+    '🔍 สแกนอัตโนมัติ (PaddleOCR)': '🔍 Auto Scan (PaddleOCR)',
+    'สแกนทั้งหน้าด้วย PaddleOCR': 'Scan the full page with PaddleOCR',
+    '⏳ กำลังเตรียม PaddleOCR…': '⏳ Preparing PaddleOCR…',
+    '⏳ กำลังสแกนด้วย PaddleOCR…': '⏳ Scanning with PaddleOCR…',
+    'PaddleOCR ไม่พบแถวคอร์ดในภาพ': 'PaddleOCR found no chord rows in the image',
+    'PaddleOCR: เพิ่ม {added} กรอบ (พบ {found} รายการ)': 'PaddleOCR: added {added} boxes ({found} items found)',
+    'PaddleOCR สแกนล้มเหลว: {error}': 'PaddleOCR scan failed: {error}',
     'สลับเป็นโหมดแตะเลือกกรอบ': 'Switch to tap-to-select mode',
     'ปรับกรอบคอร์ด': 'Adjust chord region',
     'อ่านคอร์ด': 'Read chords',
@@ -253,7 +271,7 @@ const I18n = (() => {
     'รวมชื่อแล้ว {count} เพลง แต่รีเฟรชคลังไม่สำเร็จ: {error}': 'Merged {count} songs, but could not refresh the library: {error}',
     'รวมชื่อศิลปินแล้ว {count} เพลง': 'Merged artists in {count} songs',
     'รวมชื่อศิลปินไม่สำเร็จ: {error}': 'Could not merge artists: {error}',
-    'ตั้งศิลปิน {count} เพลง': 'Set artist for {count} songs',
+    'แก้ไข {count} เพลง': 'Edit {count} songs',
     'ชื่อศิลปินที่จะใส่ให้ทุกเพลงที่เลือก': 'Artist name to apply to all selected songs',
     'ไม่พบเพลง': 'Song not found',
     'แก้ไขข้อมูลเพลง': 'Edit song details',
@@ -269,13 +287,11 @@ const I18n = (() => {
     'กลับสู่โหมดแก้คอร์ดปกติ': 'Returned to chord editing mode',
     'ยังไม่ได้เปิดเพลง': 'No song is open',
     '⏳ กำลังสแกน…': '⏳ Scanning…',
-    'ไม่พบ Tesseract — วาง /libs ให้ครบก่อนใช้ Auto สแกน': 'Tesseract not found — add the required files to /libs before using Auto Scan',
     'ไม่พบแถวคอร์ดในภาพ — ลองลากกรอบเองแทน': 'No chord rows found — try drawing a box manually',
-    'Auto สแกน: เพิ่ม {added} แถว (พบ {found} แถวคอร์ด)': 'Auto Scan: added {added} rows ({found} chord rows found)',
     'Auto สแกนล้มเหลว: {error}': 'Auto Scan failed: {error}',
     'ยังไม่มีเพลงในคลัง': 'There are no songs in the library yet',
     '⏳ สแกน {current}/{total}…': '⏳ Scanning {current}/{total}…',
-    'ทดสอบ Auto Scan {count} เพลง: เพิ่ม {added} แถว (พบ {found} แถว)': 'Auto Scan tested {count} songs: added {added} rows ({found} rows found)',
+    'ทดสอบ Auto Scan {count} เพลง: เพิ่ม {added} กรอบ (พบ {found} รายการ)': 'Auto Scan tested {count} songs: added {added} boxes ({found} items found)',
     'Batch Auto Scan ล้มเหลว: {error}': 'Batch Auto Scan failed: {error}',
     'ไม่พบตัวอักษรในกรอบ — ลากให้คลุมคอร์ด': 'No text found in the box — draw around the chords',
     'ตรวจคอร์ด (เว้นวรรคระหว่างคอร์ด, แก้ไขได้)': 'Review chords (separate chords with spaces; editable)',
@@ -284,8 +300,6 @@ const I18n = (() => {
     'ไม่มีกล่องให้ย้อนกลับ': 'No chord boxes to undo',
     'ลบกล่องล่าสุดแล้ว': 'Removed the most recent box',
     'ล้างกล่องคอร์ดของเพลงนี้ทั้งหมด?': 'Clear all chord boxes from this song?',
-    'ไม่พบ Tesseract — พิมพ์คอร์ดเอง': 'Tesseract not found — enter chords manually',
-    'OCR ใช้ไม่ได้ — พิมพ์คอร์ดเอง': 'OCR unavailable — enter chords manually',
     'กลับคีย์เดิมแล้ว': 'Restored original key',
     'คิวด่วน: {title}': 'Queued next: {title}',
     'แสดง/ซ่อนโน้ตอิสระของทุกเพลง': 'Show or hide freehand notes for all songs',
@@ -374,7 +388,6 @@ const I18n = (() => {
     '↷ ทำซ้ำ': '↷ Redo',
     'เบราว์เซอร์นี้ไม่รองรับ Web Audio': 'This browser does not support Web Audio',
     'เปิดเสียง Metronome ไม่สำเร็จ': 'Could not start metronome audio',
-    'ไม่พบ Tesseract — วาง /libs ให้ครบก่อนใช้ Auto สแกน': 'Tesseract not found — add the required files to /libs before using Auto Scan',
     '⏳ กำลังสแกน…': '⏳ Scanning…',
     'โหมดจิ้มลบ: แตะกล่องคอร์ดที่ต้องการลบ': 'Tap-to-delete mode: tap a chord box to remove it',
     'กลับสู่โหมดแก้คอร์ดปกติ': 'Returned to chord editing mode',
@@ -416,7 +429,6 @@ const I18n = (() => {
     ,'ไม่สามารถเชื่อมต่อ MIDI ได้': 'Could not connect to MIDI'
     ,'เชื่อมต่อ MIDI แล้ว (เข้า {inputs} / ออก {outputs})': 'MIDI connected ({inputs} input(s) / {outputs} output(s))'
     ,'ลบกล่องล่าสุดแล้ว': 'Removed the most recent box'
-    ,'ไม่พบ Tesseract — วาง /libs ให้ครบก่อนใช้ Auto สแกน': 'Tesseract not found — add the required files to /libs before using Auto Scan'
     ,'ไม่พบแถวคอร์ดในภาพ — ลองลากกรอบเองแทน': 'No chord rows found — try drawing a box manually'
     ,'ไม่พบตัวอักษรในกรอบ — ลากให้คลุมคอร์ด': 'No text found in the box — draw around the chords'
     ,'ไม่มีกล่องให้ย้อนกลับ': 'No chord boxes to undo'
@@ -444,12 +456,10 @@ const I18n = (() => {
     ,'TXT ใช้ตัวแก้เนื้อเพลงและคอร์ด ไม่ใช่โหมดแก้คอร์ดบนภาพ': 'TXT songs use the lyrics and chord editor, not image chord editing'
     ,'โหมดเขียนใช้ได้กับเพลงรูปภาพและ PDF เท่านั้น': 'Freehand mode is only available for image and PDF songs'
     ,'บันทึกโน้ตไม่สำเร็จ: {error}': 'Could not save notes: {error}'
-    ,'OCR ใช้ไม่ได้ — พิมพ์คอร์ดเอง': 'OCR unavailable — enter chords manually'
-    ,'ไม่พบ Tesseract — พิมพ์คอร์ดเอง': 'Tesseract not found — enter chords manually'
     ,'กลับคีย์เดิมแล้ว': 'Restored original key'
     ,'ชื่อศิลปินที่จะใส่ให้ทุกเพลงที่เลือก': 'Artist name to apply to all selected songs'
     ,'ไม่พบเพลงที่ต้องอัปเดต': 'No songs needed updating'
-    ,'ตั้งศิลปิน {count} เพลง': 'Set artist for {count} songs'
+    ,'แก้ไข {count} เพลง': 'Edit {count} songs'
     ,'รวมชื่อแล้ว {count} เพลง แต่รีเฟรชคลังไม่สำเร็จ: {error}': 'Merged {count} songs, but could not refresh the library: {error}'
     ,'รวมชื่อศิลปินแล้ว {count} เพลง': 'Merged artists in {count} songs'
     ,'รวมชื่อศิลปินไม่สำเร็จ: {error}': 'Could not merge artists: {error}'

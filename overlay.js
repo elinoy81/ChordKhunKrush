@@ -2,12 +2,21 @@
 /* Phase 2: chord overlay. Each box is tightened to the real ink, token x-positions come from the ink columns,
    and one font size (from the median ink height) is used for the whole song. */
 let editMode = false, delMode = false, drag = null, tapSelectMode = false, tapPoint = null;
-let regionSelection = null, regionBaseSize = null, regionPreviewTransformLock = null, tessP = null, ocrWorker = null;
+let mergeSelectMode = false, mergeTapPoint = null;
+const mergeSelectedOverlays = new Set();
+let regionSelection = null, regionBaseSize = null, regionPreviewTransformLock = null;
+let paddleOcrPromise = null, chordAutoScanBusy = false;
 let regionHoldTimer = null, regionRepeatTimer = null, regionHoldPointerId = null, regionHoldRepeated = false;
 let regionPreviewGesture = null, regionResizeMode = false;
 let regionMoveStep = 8;
 const cv = $('#stageOverlayCanvas');
 const toksOf = t => t.trim().split(/\s+/).filter(Boolean);
+const median = values => {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
 
 const OV_CFG = CK_CONFIG.OVERLAY;
 function fontSize(meta) {
@@ -16,25 +25,51 @@ function fontSize(meta) {
   return hs[Math.floor(hs.length / 2)] / OV_CFG.CAP_HEIGHT_RATIO * (meta.fs || 1);
 }
 
-function drawChordOverlay(ctx, meta, overlay, size, theme) {
-  ctx.fillStyle = `rgb(${theme.bg})`;
-  ctx.fillRect(overlay.x, overlay.y, overlay.w, overlay.h);
-  const tokens = toksOf(overlay.text).map(chord => Transpose.chord(chord, meta.semis || 0, !!meta.flat));
-  const widths = tokens.map(token => ctx.measureText(token).width);
-  let xs = overlay.xs && overlay.xs.length === tokens.length ? overlay.xs : null;
-  if (!xs) {
-    const total = widths.reduce((a, b) => a + b, 0);
-    const gap = tokens.length > 1 ? Math.max(size * OV_CFG.TOKEN_GAP_RATIO, (overlay.w - 6 - total) / (tokens.length - 1)) : 0;
-    let x = overlay.x + 3;
-    xs = widths.map(width => { const p = x; x += width + gap; return p; });
+function mergedOverlayLayout(ctx, meta) {
+  const grouped = new Map();
+  for (const overlay of meta.overlays || []) {
+    if (!overlay.mergeGroup || !overlay.mergeBounds) continue;
+    if (!grouped.has(overlay.mergeGroup)) grouped.set(overlay.mergeGroup, []);
+    grouped.get(overlay.mergeGroup).push(overlay);
   }
-  ctx.fillStyle = `rgb(${theme.fg})`;
-  let end = -1e9;
-  tokens.forEach((token, i) => {
-    const x = Math.max(xs[i], end + size * OV_CFG.TOKEN_GAP_RATIO);
-    ctx.fillText(token, x, overlay.base ?? overlay.y + overlay.h * 0.8);
-    end = x + widths[i];
-  });
+
+  const items = new Map(), backgrounds = [];
+  const gap = Math.max(2, fontSize(meta) * OV_CFG.TOKEN_GAP_RATIO);
+  for (const overlays of grouped.values()) {
+    overlays.sort((a, b) => a.mergeOrder - b.mergeOrder);
+    const bounds = overlays[0].mergeBounds;
+    const labels = overlays.map(overlay => {
+      const text = Transpose.chord(toksOf(overlay.text)[0] || overlay.text, meta.semis || 0, !!meta.flat);
+      return { overlay, text, width: ctx.measureText(text).width };
+    });
+    const textWidth = labels.reduce((sum, label) => sum + label.width, 0);
+    const minGap = gap * Math.max(0, labels.length - 1);
+    const layoutWidth = Math.max(bounds.w - 6, textWidth + minGap);
+    const maxLeft = Math.max(0, ctx.canvas.width - layoutWidth);
+    let x = clamp(bounds.x + bounds.w / 2 - layoutWidth / 2, 0, maxLeft) + 3;
+    const itemGap = labels.length > 1
+      ? Math.max(gap, (layoutWidth - textWidth) / (labels.length - 1))
+      : 0;
+    const baseline = overlays[0].mergeBase;
+    const top = Math.min(bounds.y, ...overlays.map(overlay => overlay.y));
+    const bottom = Math.max(bounds.y + bounds.h, ...overlays.map(overlay => overlay.y + overlay.h));
+    const firstX = x;
+    for (const label of labels) {
+      items.set(label.overlay, {
+        x, y: top, width: label.width, height: bottom - top,
+        baseline, text: label.text
+      });
+      x += label.width + itemGap;
+    }
+    backgrounds.push({
+      x: Math.max(0, Math.min(bounds.x, firstX - OV_CFG.BOX_PAD)),
+      y: top,
+      w: Math.min(ctx.canvas.width, Math.max(bounds.x + bounds.w, x - itemGap + OV_CFG.BOX_PAD)) -
+        Math.max(0, Math.min(bounds.x, firstX - OV_CFG.BOX_PAD)),
+      h: bottom - top
+    });
+  }
+  return { items, backgrounds };
 }
 
 function drawOverlays(ctx, meta) {
@@ -42,10 +77,49 @@ function drawOverlays(ctx, meta) {
   const theme = CanvasEngine.THEMES[settings.theme] || CanvasEngine.THEMES.original;
   const size = fontSize(meta);
   ctx.font = `bold ${size}px system-ui,"Noto Sans Thai",sans-serif`; ctx.textBaseline = 'alphabetic';
-  for (const overlay of meta.overlays || []) drawChordOverlay(ctx, meta, overlay, size, theme);
+  const overlays = meta.overlays || [];
+  const merged = mergedOverlayLayout(ctx, meta);
+  ctx.fillStyle = `rgb(${theme.bg})`;
+  for (const overlay of overlays) {
+    if (!merged.items.has(overlay)) ctx.fillRect(overlay.x, overlay.y, overlay.w, overlay.h);
+  }
+  for (const background of merged.backgrounds) {
+    ctx.fillRect(background.x, background.y, background.w, background.h);
+  }
+  ctx.fillStyle = `rgb(${theme.fg})`;
+  const gap = Math.max(2, size * OV_CFG.TOKEN_GAP_RATIO);
+  for (const overlay of overlays) {
+    const mergedItem = merged.items.get(overlay);
+    if (mergedItem) {
+      ctx.fillText(mergedItem.text, mergedItem.x, mergedItem.baseline);
+      continue;
+    }
+    const tokens = toksOf(overlay.text).map(chord => Transpose.chord(chord, meta.semis || 0, !!meta.flat));
+    const widths = tokens.map(token => ctx.measureText(token).width);
+    const xs = overlay.xs && overlay.xs.length === tokens.length
+      ? overlay.xs
+      : (() => {
+          const total = widths.reduce((sum, width) => sum + width, 0);
+          const tokenGap = tokens.length > 1 ? Math.max(gap, (overlay.w - 6 - total) / (tokens.length - 1)) : 0;
+          let x = overlay.x + 3;
+          return widths.map(width => {
+            const position = x;
+            x += width + tokenGap;
+            return position;
+          });
+        })();
+    const baseline = overlay.base ?? overlay.y + overlay.h * 0.8;
+    tokens.forEach((token, index) => ctx.fillText(token, xs[index], baseline));
+  }
   if (editMode) {
-    ctx.lineWidth = Math.max(2, ctx.canvas.width / 400); ctx.strokeStyle = OV_CFG.EDIT_STROKE;
-    for (const o of meta.overlays || []) ctx.strokeRect(o.x, o.y, o.w, o.h);
+    ctx.lineWidth = Math.max(2, ctx.canvas.width / 400);
+    for (const overlay of overlays) {
+      const item = merged.items.get(overlay);
+      const selected = mergeSelectedOverlays.has(overlay);
+      ctx.strokeStyle = selected ? '#34c759' : OV_CFG.EDIT_STROKE;
+      if (item) ctx.strokeRect(item.x - OV_CFG.BOX_PAD, item.y, item.width + OV_CFG.BOX_PAD * 2, item.height);
+      else ctx.strokeRect(overlay.x, overlay.y, overlay.w, overlay.h);
+    }
     if (drag) { const r = rectOf(drag); ctx.setLineDash([10, 6]); ctx.strokeRect(r.x, r.y, r.w, r.h); ctx.setLineDash([]); }
     if (regionSelection) {
       const r = regionRect();
@@ -128,8 +202,6 @@ function updateRegionPreview() {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(curBmp, sourceX, sourceY, sourceW, sourceH, drawX, drawY, drawW, drawH);
 
-  const theme = CanvasEngine.THEMES[settings.theme] || CanvasEngine.THEMES.original;
-  const size = fontSize(cur);
   ctx.save();
   ctx.translate(drawX, drawY);
   ctx.scale(scale, scale);
@@ -137,16 +209,7 @@ function updateRegionPreview() {
   ctx.beginPath();
   ctx.rect(sourceX, sourceY, sourceW, sourceH);
   ctx.clip();
-  ctx.font = `bold ${size}px system-ui,"Noto Sans Thai",sans-serif`;
-  ctx.textBaseline = 'alphabetic';
-  for (const overlay of cur.overlays || []) {
-    if (overlay.x + overlay.w <= sourceX || overlay.x >= sourceX + sourceW ||
-        overlay.y + overlay.h <= sourceY || overlay.y >= sourceY + sourceH) continue;
-    drawChordOverlay(ctx, cur, overlay, size, theme);
-    ctx.strokeStyle = OV_CFG.EDIT_STROKE;
-    ctx.lineWidth = 2 / scale;
-    ctx.strokeRect(overlay.x, overlay.y, overlay.w, overlay.h);
-  }
+  drawOverlays(ctx, cur);
   ctx.restore();
 
   const boxX = drawX + (region.x - sourceX) * scale;
@@ -322,6 +385,21 @@ function updateTapSelectButton() {
   button.classList.toggle('on', tapSelectMode);
   button.setAttribute('aria-pressed', String(tapSelectMode));
 }
+function clearMergeSelection() {
+  mergeSelectMode = false;
+  mergeTapPoint = null;
+  mergeSelectedOverlays.clear();
+  $('#stMergeFrames').classList.remove('on');
+  $('#stMergeFrames').setAttribute('aria-pressed', 'false');
+  $('#stMergeApply').hidden = true;
+}
+function updateMergeSelectionUI() {
+  const button = $('#stMergeFrames');
+  button.classList.toggle('on', mergeSelectMode);
+  button.setAttribute('aria-pressed', String(mergeSelectMode));
+  $('#stMergeApply').hidden = mergeSelectedOverlays.size < 2;
+  $('#stMergeApply').textContent = I18n.t('🔗 รวมและอ่าน {count}', { count: mergeSelectedOverlays.size });
+}
 function setEdit(on) {
   if (on && cur && cur.type === 'text') {
     setDelMode(false);
@@ -341,6 +419,7 @@ function setEdit(on) {
   }
   if (on && typeof Freehand !== 'undefined') Freehand.setMode(false);
   editMode = on; drag = null; tapPoint = null; regionSelection = null; tapSelectMode = false;
+  clearMergeSelection();
   if (!on && $('#chordRegionDlg').open) $('#chordRegionDlg').close();
   if (!on) setDelMode(false);
   $('#stEditTools').hidden = !on;
@@ -372,40 +451,45 @@ $('#stEditDone').onclick = () => setEdit(false);
 $('#stTapSelect').onclick = () => {
   if (!editMode) return;
   tapSelectMode = !tapSelectMode;
+  if (tapSelectMode) clearMergeSelection();
   if (tapSelectMode) setDelMode(false);
   updateTapSelectButton();
   toast(I18n.t(tapSelectMode ? 'แตะตำแหน่งคอร์ดเพื่อปรับกรอบ' : 'ลากคลุมกรอบคอร์ด'));
 };
+$('#stMergeFrames').onclick = () => {
+  if (!editMode) return;
+  if (mergeSelectMode) {
+    clearMergeSelection();
+    toast(I18n.t('ยกเลิกเลือกกรอบรวม'));
+  } else {
+    tapSelectMode = false;
+    updateTapSelectButton();
+    setDelMode(false);
+    mergeSelectMode = true;
+    mergeSelectedOverlays.clear();
+    updateMergeSelectionUI();
+    toast(I18n.t('แตะเลือกกรอบคอร์ดอย่างน้อย 2 กรอบ'));
+  }
+  paint();
+};
+$('#stMergeApply').onclick = async () => {
+  if (mergeSelectedOverlays.size < 2) return;
+  const btn = $('#stMergeApply');
+  btn.disabled = true;
+  try {
+    await mergeSelectedChordFrames();
+  } catch (error) {
+    console.error('[Chord Merge] Failed to read selected frames', error);
+    toast(I18n.t('รวมกรอบไม่สำเร็จ: {error}', { error: error.message || String(error) }));
+  } finally {
+    btn.disabled = false;
+  }
+};
 $('#stDelMode').onclick = () => {
+  if (!delMode) clearMergeSelection();
   setDelMode(!delMode);
   toast(delMode ? 'โหมดจิ้มลบ: แตะกล่องคอร์ดที่ต้องการลบ' : 'กลับสู่โหมดแก้คอร์ดปกติ');
 };
-
-const OCR_WHITELIST = CK_CONFIG.OCR.WHITELIST;
-const OCR_OUTPUT = { text: true, blocks: true, hocr: false, tsv: false };
-
-// แคช promise ของ worker กันสร้างซ้ำเมื่อถูกเรียกพร้อมกัน (สร้างครั้งแรกตอนใช้งานครั้งแรก)
-let ocrWorkerP = null;
-function ensureOcrWorker() {
-  if (!ocrWorkerP) {
-    ocrWorkerP = (async () => {
-      const T = await loadTess();
-      if (!T) { ocrWorkerP = null; return null; }
-      const w = await T.createWorker('eng', 1, {
-        workerPath: 'libs/worker.min.js',
-        corePath: 'libs/core',
-        langPath: 'libs/tessdata'
-      });
-      await w.setParameters({
-        tessedit_char_whitelist: OCR_WHITELIST,
-        tessedit_pageseg_mode: '7'
-      });
-      ocrWorker = w;
-      return w;
-    })().catch(err => { ocrWorkerP = null; throw err; });
-  }
-  return ocrWorkerP;
-}
 
 function mergeOverlays(meta, found) {
   const existing = meta.overlays || [];
@@ -421,73 +505,157 @@ function mergeOverlays(meta, found) {
   return added;
 }
 
-/* ---------- Auto OCR: สแกนคอร์ดทั้งหน้าด้วยปุ่มเดียว ---------- */
+function startChordAutoScan(button, busyMessage) {
+  if (chordAutoScanBusy) return null;
+  chordAutoScanBusy = true;
+  const originalText = button.textContent;
+  $('#stAutoScan').disabled = true;
+  button.textContent = I18n.t(busyMessage);
+  return originalText;
+}
+
+function finishChordAutoScan(button, originalText) {
+  chordAutoScanBusy = false;
+  $('#stAutoScan').disabled = false;
+  button.textContent = originalText;
+}
+
+function getPaddleWorkerModuleUrl() {
+  return new URL(CK_CONFIG.PADDLE_OCR.WORKER_URL, document.baseURI).href;
+}
+
+function ensurePaddleOcr() {
+  if (!paddleOcrPromise) {
+    paddleOcrPromise = (async () => {
+      const assetUrl = path => new URL(path, document.baseURI).href;
+      const { PaddleOCR } = await import(assetUrl(CK_CONFIG.PADDLE_OCR.MODULE_URL));
+      return PaddleOCR.create({
+        lang: 'en',
+        ocrVersion: 'PP-OCRv5',
+        textDetectionModelName: 'PP-OCRv5_mobile_det',
+        textDetectionModelAsset: { url: assetUrl(CK_CONFIG.PADDLE_OCR.DETECTION_MODEL_URL) },
+        textRecognitionModelName: 'PP-OCRv5_mobile_rec',
+        textRecognitionModelAsset: { url: assetUrl(CK_CONFIG.PADDLE_OCR.RECOGNITION_MODEL_URL) },
+        worker: { createWorker: () => new Worker(getPaddleWorkerModuleUrl(), { type: 'module' }) },
+        ortOptions: {
+          backend: 'wasm',
+          wasmPaths: assetUrl(CK_CONFIG.PADDLE_OCR.WASM_PATHS)
+        }
+      });
+    })().catch(error => {
+      paddleOcrPromise = null;
+      throw error;
+    });
+  }
+  return paddleOcrPromise;
+}
+
+async function ensurePaddleOcrWorker() {
+  return paddleWorkerAdapter(await ensurePaddleOcr());
+}
+
+function paddleWorkerAdapter(engine) {
+  return {
+    preserveSourceImage: true,
+    async recognize(canvas) {
+      const predictions = await engine.predict(canvas);
+      const measureCanvas = document.createElement('canvas');
+      const context = measureCanvas.getContext('2d');
+      context.font = '16px Arial';
+      const words = [];
+
+      for (const prediction of predictions || []) {
+        for (const item of prediction.items || []) {
+          const points = (item.poly || []).filter(point =>
+            Array.isArray(point) && Number.isFinite(point[0]) && Number.isFinite(point[1])
+          );
+          const tokens = String(item.text || '').normalize('NFKC').trim().split(/\s+/).filter(Boolean);
+          if (points.length < 4 || !tokens.length) continue;
+
+          const bbox = {
+            x0: Math.min(...points.map(point => point[0])),
+            y0: Math.min(...points.map(point => point[1])),
+            x1: Math.max(...points.map(point => point[0])),
+            y1: Math.max(...points.map(point => point[1]))
+          };
+          const widths = tokens.map(token => context.measureText(token).width);
+          const gapWidth = tokens.length > 1 ? context.measureText(' ').width : 0;
+          const totalWidth = widths.reduce((sum, width) => sum + width, 0) + gapWidth * (tokens.length - 1);
+          const scale = (bbox.x1 - bbox.x0) / Math.max(totalWidth, 1);
+          let x = bbox.x0;
+
+          tokens.forEach((text, index) => {
+            const x0 = x;
+            const x1 = Math.min(bbox.x1, x0 + widths[index] * scale);
+            words.push({
+              text,
+              confidence: Number.isFinite(item.score) ? item.score * 100 : 0,
+              bbox: { x0, y0: bbox.y0, x1, y1: bbox.y1 }
+            });
+            x = Math.min(bbox.x1, x1 + gapWidth * scale);
+          });
+        }
+      }
+
+      return { data: { words } };
+    }
+  };
+}
+
+/* ---------- PaddleOCR: scan the full page ---------- */
 $('#stAutoScan').onclick = async () => {
   if (!cur || !curBmp) return toast('ยังไม่ได้เปิดเพลง');
   const btn = $('#stAutoScan');
-  btn.disabled = true;
-  const orig = btn.textContent;
-  btn.textContent = I18n.t('⏳ กำลังสแกน…');
+  const orig = startChordAutoScan(btn, '⏳ กำลังเตรียม PaddleOCR…');
+  if (orig === null) return;
   try {
-    const w = await ensureOcrWorker();
-    if (!w) return toast('ไม่พบ Tesseract — วาง /libs ให้ครบก่อนใช้ Auto สแกน');
-    await w.setParameters({ tessedit_pageseg_mode: '3' });
-    let found;
-    try {
-      found = await CanvasEngine.autoScanChords(curBmp, w);
-    } finally {
-      await w.setParameters({ tessedit_pageseg_mode: '7' });
-    }
-    if (!found.length) return toast('ไม่พบแถวคอร์ดในภาพ — ลองลากกรอบเองแทน');
+    const worker = await ensurePaddleOcrWorker();
+    btn.textContent = I18n.t('⏳ กำลังสแกนด้วย PaddleOCR…');
+    const found = await CanvasEngine.autoScanChords(curBmp, worker);
+    if (!found.length) return toast('PaddleOCR ไม่พบแถวคอร์ดในภาพ');
 
     const added = mergeOverlays(cur, found);
     await DB.putMeta(cur);
     paint();
     updateKeyUI();
-    toast(I18n.t('Auto สแกน: เพิ่ม {added} แถว (พบ {found} แถวคอร์ด)', { added, found: found.length }));
-  } catch (err) {
-    toast(I18n.t('Auto สแกนล้มเหลว: {error}', { error: I18n.t(err.message || String(err)) }));
+    toast(I18n.t('PaddleOCR: เพิ่ม {added} กรอบ (พบ {found} รายการ)', { added, found: found.length }));
+  } catch (error) {
+    console.error('[PaddleOCR] Auto scan failed', error);
+    toast(I18n.t('PaddleOCR สแกนล้มเหลว: {error}', { error: error.message || String(error) }));
   } finally {
-    btn.disabled = false;
-    btn.textContent = orig;
+    finishChordAutoScan(btn, orig);
   }
 };
 
-/* ---------- Batch Auto Scan: ทดสอบสแกนคอร์ดทั้งคลัง ---------- */
+/* ---------- Batch PaddleOCR scan: test the entire library ---------- */
 $('#btnBatchOcr').onclick = async () => {
   if (!songs.length) return toast('ยังไม่มีเพลงในคลัง');
   const btn = $('#btnBatchOcr');
   btn.disabled = true;
   const orig = btn.textContent;
   try {
-    const w = await ensureOcrWorker();
-    if (!w) return toast('ไม่พบ Tesseract — วาง /libs ให้ครบก่อนใช้ Auto สแกน');
-    await w.setParameters({ tessedit_pageseg_mode: '3' });
+    const worker = await ensurePaddleOcrWorker();
     let scanned = 0, totalAdded = 0, totalFound = 0;
-    try {
-      for (let i = 0; i < songs.length; i++) {
-        btn.textContent = I18n.t('⏳ สแกน {current}/{total}…', { current: i + 1, total: songs.length });
-        const meta = songs[i];
-        const blob = await DB.image(meta.id);
-        if (!blob) continue;
-        const bmp = await CanvasEngine.load(blob);
-        try {
-          const found = await CanvasEngine.autoScanChords(bmp, w);
-          totalFound += found.length;
-          if (found.length) {
-            totalAdded += mergeOverlays(meta, found);
-            await DB.putMeta(meta);
-          }
-          scanned++;
-        } finally {
-          bmp.close();
+    for (let i = 0; i < songs.length; i++) {
+      btn.textContent = I18n.t('⏳ สแกน {current}/{total}…', { current: i + 1, total: songs.length });
+      const meta = songs[i];
+      const blob = await DB.image(meta.id);
+      if (!blob) continue;
+      const bmp = await CanvasEngine.load(blob);
+      try {
+        const found = await CanvasEngine.autoScanChords(bmp, worker);
+        totalFound += found.length;
+        if (found.length) {
+          totalAdded += mergeOverlays(meta, found);
+          await DB.putMeta(meta);
         }
+        scanned++;
+      } finally {
+        bmp.close();
       }
-    } finally {
-      await w.setParameters({ tessedit_pageseg_mode: '7' });
     }
     if (cur && !$('#stage').hidden) { paint(); updateKeyUI(); }
-    toast(I18n.t('ทดสอบ Auto Scan {count} เพลง: เพิ่ม {added} แถว (พบ {found} แถว)', {
+    toast(I18n.t('ทดสอบ Auto Scan {count} เพลง: เพิ่ม {added} กรอบ (พบ {found} รายการ)', {
       count: scanned, added: totalAdded, found: totalFound
     }));
   } catch (err) {
@@ -576,10 +744,26 @@ cv.addEventListener('pointerdown', e => {
   if (!editMode) return;
   cv.setPointerCapture(e.pointerId);
   if (tapSelectMode) { tapPoint = pt(e); return; }
+  if (mergeSelectMode) { mergeTapPoint = pt(e); return; }
   drag = { a: pt(e), b: pt(e) };
 });
-cv.addEventListener('pointermove', e => { if (drag && !delMode) { drag.b = pt(e); paint(); } });
+cv.addEventListener('pointermove', e => {
+  if (drag && !delMode) { drag.b = pt(e); paint(); }
+});
 cv.addEventListener('pointerup', async e => {
+  if (mergeTapPoint) {
+    const point = mergeTapPoint;
+    mergeTapPoint = null;
+    const index = overlayIndexAt(point);
+    if (index >= 0) {
+      const overlay = cur.overlays[index];
+      if (mergeSelectedOverlays.has(overlay)) mergeSelectedOverlays.delete(overlay);
+      else mergeSelectedOverlays.add(overlay);
+      updateMergeSelectionUI();
+    }
+    paint();
+    return;
+  }
   if (tapPoint) {
     const point = tapPoint;
     tapPoint = null;
@@ -594,9 +778,10 @@ cv.addEventListener('pointerup', async e => {
   await processChordRegion(r);
 });
 cv.addEventListener('pointercancel', () => {
-  if (!drag && !tapPoint) return;
+  if (!drag && !tapPoint && !mergeTapPoint) return;
   drag = null;
   tapPoint = null;
+  mergeTapPoint = null;
   paint();
 });
 function overlappingOverlays(region) {
@@ -677,6 +862,90 @@ async function prepareChordOverlays(region, text, words = []) {
   }
   return overlays;
 }
+async function mergeSelectedChordFrames() {
+  const selected = (cur.overlays || [])
+    .filter(overlay => mergeSelectedOverlays.has(overlay))
+    .sort((a, b) => a.x - b.x);
+  if (selected.length < 2) return;
+  const firstCenterY = selected[0].y + selected[0].h / 2;
+  if (selected.some(overlay =>
+    Math.abs(overlay.y + overlay.h / 2 - firstCenterY) > Math.max(overlay.h, selected[0].h) * 0.6
+  )) {
+    toast(I18n.t('รวมได้เฉพาะกรอบคอร์ดในแถวเดียวกัน'));
+    return;
+  }
+
+  const x = Math.min(...selected.map(overlay => overlay.x));
+  const y = Math.min(...selected.map(overlay => overlay.y));
+  const right = Math.max(...selected.map(overlay => overlay.x + overlay.w));
+  const bottom = Math.max(...selected.map(overlay => overlay.y + overlay.h));
+  const region = { x, y, w: right - x, h: bottom - y };
+  const result = await scanChords(region);
+  const initialText = result.text || selected.map(overlay => overlay.text).join(' ');
+  const value = await askChord(I18n.t('ตรวจคอร์ด (เว้นวรรคระหว่างคอร์ด, แก้ไขได้)'), initialText, false);
+  if (!value || !value.trim()) return;
+
+  const tokens = toksOf(value);
+  const replacements = await prepareChordOverlays(region, value, result.words);
+  if (replacements.length !== tokens.length) {
+    toast(I18n.t('แยกกรอบคอร์ดไม่ครบ — ปรับข้อความหรือเลือกกรอบใหม่'));
+    return;
+  }
+
+  const selectedSet = new Set(selected);
+  const initialBaseline = median(replacements.map(overlay => overlay.base)) ?? y + region.h * 0.8;
+  const initialHeight = median(replacements.map(overlay => overlay.ih)) ?? region.h * 0.7;
+  const rowTolerance = Math.max(OV_CFG.BOX_PAD * 2, initialHeight * 0.75);
+  const rowMembers = (cur.overlays || []).filter(overlay => {
+    if (selectedSet.has(overlay)) return false;
+    const baseline = overlay.base ?? overlay.y + overlay.h * 0.8;
+    return Math.abs(baseline - initialBaseline) <= rowTolerance;
+  });
+  const row = [...rowMembers, ...replacements];
+  const rowBaseline = median(row.map(overlay => overlay.base ?? overlay.y + overlay.h * 0.8)) ?? initialBaseline;
+  const rowHeight = median(row.map(overlay => overlay.ih || overlay.h * OV_CFG.FALLBACK_IH_RATIO)) ?? initialHeight;
+  const rowY = rowBaseline - rowHeight - OV_CFG.BOX_PAD;
+  const rowBoxHeight = rowHeight + OV_CFG.BOX_PAD * 2;
+  for (const overlay of row) {
+    overlay.base = rowBaseline;
+    overlay.ih = rowHeight;
+    overlay.y = rowY;
+    overlay.h = rowBoxHeight;
+    if (overlay.mergeBounds) {
+      overlay.mergeBounds.y = rowY;
+      overlay.mergeBounds.h = rowBoxHeight;
+      overlay.mergeBase = rowBaseline;
+    }
+  }
+
+  const mergeGroup = `merge-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const mergeBounds = { x, y: rowY, w: region.w, h: rowBoxHeight };
+  replacements.forEach((overlay, index) => {
+    overlay.mergeGroup = mergeGroup;
+    overlay.mergeBounds = mergeBounds;
+    overlay.mergeBase = rowBaseline;
+    overlay.mergeOrder = index;
+  });
+
+  const next = [];
+  let inserted = false;
+  for (const overlay of cur.overlays) {
+    if (selectedSet.has(overlay)) {
+      if (!inserted) {
+        next.push(...replacements);
+        inserted = true;
+      }
+    } else {
+      next.push(overlay);
+    }
+  }
+  cur.overlays = next;
+  clearMergeSelection();
+  await DB.putMeta(cur);
+  paint();
+  updateKeyUI();
+  toast(I18n.t('รวมกรอบแล้ว แก้คอร์ดแต่ละตัวได้แยกกัน'));
+}
 async function processChordRegion(region) {
   if (overlappingOverlays(region).length &&
       !await appConfirm('กรอบนี้ทับคอร์ดที่แก้ไว้แล้ว ต้องการอ่านและเพิ่มคอร์ดต่อหรือไม่?')) {
@@ -755,11 +1024,7 @@ $('#chordRegionDlg').addEventListener('click', e => {
   if (e.target === e.currentTarget) e.currentTarget.close();
 });
 async function editAt(p) {
-  const hitPad = OV_CFG.HIT_PAD;
-  const i = (cur.overlays || []).findIndex(o =>
-    p.x >= o.x - hitPad && p.x <= o.x + o.w + hitPad &&
-    p.y >= o.y - hitPad && p.y <= o.y + o.h + hitPad
-  );
+  const i = overlayIndexAt(p);
   if (i < 0) return false;
   if (delMode) {
     const removed = cur.overlays.splice(i, 1)[0];
@@ -770,9 +1035,35 @@ async function editAt(p) {
   const o = cur.overlays[i], val = await askChord(I18n.t('แก้คอร์ด'), o.text, true);
   if (val === null) { paint(); return true; }
   if (!val.trim()) cur.overlays.splice(i, 1);
-  else { if (toksOf(val).length !== toksOf(o.text).length) o.xs = null; o.text = val.trim(); }
+  else {
+    if (o.mergeGroup && toksOf(val).length !== 1) {
+      toast(I18n.t('กรอบที่รวมแก้ได้ครั้งละหนึ่งคอร์ด'));
+      paint();
+      return true;
+    }
+    if (toksOf(val).length !== toksOf(o.text).length) o.xs = null;
+    o.text = val.trim();
+  }
   await DB.putMeta(cur); paint(); updateKeyUI();
   return true;
+}
+function overlayIndexAt(point) {
+  if (!cur?.overlays?.length) return -1;
+  const ctx = cv.getContext('2d');
+  ctx.font = `bold ${fontSize(cur)}px system-ui,"Noto Sans Thai",sans-serif`;
+  const merged = mergedOverlayLayout(ctx, cur);
+  const hits = [];
+  cur.overlays.forEach((overlay, index) => {
+    const item = merged.items.get(overlay);
+    const box = item
+      ? { x: item.x - OV_CFG.HIT_PAD, y: item.y - OV_CFG.HIT_PAD, w: item.width + OV_CFG.HIT_PAD * 2, h: item.height + OV_CFG.HIT_PAD * 2 }
+      : { x: overlay.x - OV_CFG.HIT_PAD, y: overlay.y - OV_CFG.HIT_PAD, w: overlay.w + OV_CFG.HIT_PAD * 2, h: overlay.h + OV_CFG.HIT_PAD * 2 };
+    if (point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h) {
+      hits.push({ index, distance: Math.hypot(point.x - (box.x + box.w / 2), point.y - (box.y + box.h / 2)) });
+    }
+  });
+  hits.sort((a, b) => a.distance - b.distance);
+  return hits.length ? hits[0].index : -1;
 }
 $('#stUndo').onclick = async () => {
   if (!cur.overlays?.length) return toast('ไม่มีกล่องให้ย้อนกลับ');
@@ -783,64 +1074,17 @@ $('#stClear').onclick = async () => {
   cur.overlays = []; await DB.putMeta(cur); paint(); updateKeyUI();
 };
 
-/* OCR (uses libs/ if present; otherwise returns '' and the user types the chords) */
-const loadTess = () => tessP ||= new Promise(res => {
-  const s = document.createElement('script'); s.src = 'libs/tesseract.min.js';
-  s.onload = () => res(window.Tesseract); s.onerror = () => res(null); document.head.append(s);
-});
-
-// canvas เฉดเทา -> BMP 8 บิต (ไม่ผ่าน toBlob/PNG) ใช้เฉพาะอ่านทีละส่วน
-function canvasToBmp8(c) {
-  const w = c.width, h = c.height;
-  const id = c.getContext('2d', { willReadFrequently: true })
-              .getImageData(0, 0, w, h).data;
-  const rowSize = (w + 3) & ~3;
-  const dataOff = 14 + 40 + 1024;
-  const size = dataOff + rowSize * h;
-  const buf = new Uint8Array(size), dv = new DataView(buf.buffer);
-  buf[0] = 0x42; buf[1] = 0x4D;                 // 'BM'
-  dv.setUint32(2, size, true);
-  dv.setUint32(10, dataOff, true);
-  dv.setUint32(14, 40, true);                   // DIB header
-  dv.setInt32(18, w, true);
-  dv.setInt32(22, h, true);                     // บวก = เรียงจากล่างขึ้นบน
-  dv.setUint16(26, 1, true);
-  dv.setUint16(28, 8, true);                    // 8 บิต
-  dv.setUint32(34, rowSize * h, true);
-  dv.setUint32(46, 256, true);                  // จำนวนสีใน palette
-  for (let i = 0; i < 256; i++) {               // palette เฉดเทา
-    const o = 54 + i * 4;
-    buf[o] = buf[o + 1] = buf[o + 2] = i;
-  }
-  for (let y = 0; y < h; y++) {
-    let s = (h - 1 - y) * w * 4;
-    const o = dataOff + y * rowSize;
-    for (let x = 0; x < w; x++, s += 4) buf[o + x] = id[s];  // ภาพเป็นเทาอยู่แล้ว ใช้ช่อง R ได้
-  }
-  return buf;
-}
-
 async function scanChords(r) {
   try {
-    const w = await ensureOcrWorker();
-    if (!w) { toast('ไม่พบ Tesseract — พิมพ์คอร์ดเอง'); return { text: '', words: [] }; }
-
     const rx = Math.max(0, Math.floor(r.x)), ry = Math.max(0, Math.floor(r.y));
     const rw = Math.min(Math.ceil(r.w), curBmp.width - rx);
     const rh = Math.min(Math.ceil(r.h), curBmp.height - ry);
     if (rw < 4 || rh < 4) return { text: '', words: [] };
 
-    const ink = CanvasEngine.inkOfRect(curBmp, rx, ry, rw, rh, true);
-
+    const worker = await ensurePaddleOcrWorker();
     const src = document.createElement('canvas');
     src.width = rw; src.height = rh;
-    const sctx = src.getContext('2d', { willReadFrequently: true });
-    const im = sctx.createImageData(rw, rh), d = im.data;
-    for (let p = 0, i = 0; p < ink.length; p++, i += 4) {
-      const v = Math.round(255 * (1 - ink[p]));
-      d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
-    }
-    sctx.putImageData(im, 0, 0);
+    src.getContext('2d').drawImage(curBmp, rx, ry, rw, rh, 0, 0, rw, rh);
 
     const k = rw < 400 ? 3 : 2;
     const c = document.createElement('canvas');
@@ -849,7 +1093,7 @@ async function scanChords(r) {
     x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
     x.drawImage(src, 0, 0, c.width, c.height);
 
-    const { data } = await w.recognize(canvasToBmp8(c), {}, OCR_OUTPUT);
+    const { data } = await worker.recognize(c);
 
     const words = (data.words || []).map(word => {
       const text = word.text.trim();
@@ -867,12 +1111,10 @@ async function scanChords(r) {
       };
     }).filter(Boolean);
 
-    const fallback = (data.text || '').replace(/\n/g, ' ').trim().split(/\s+/).filter(Transpose.isChord);
-    const tokens = words.length ? words.map(word => word.text) : fallback;
-    return { text: tokens.join(' '), words };
+    return { text: words.map(word => word.text).join(' '), words };
   } catch (err) {
     console.error('scanChords', err);
-    toast('OCR ใช้ไม่ได้ — พิมพ์คอร์ดเอง');
+    toast(I18n.t('PaddleOCR สแกนล้มเหลว: {error}', { error: err.message || String(err) }));
     return { text: '', words: [] };
   }
 }

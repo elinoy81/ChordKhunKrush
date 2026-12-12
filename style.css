@@ -177,20 +177,26 @@ input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;cursor:po
 }
 #selBar{
   position:fixed;left:0;right:0;bottom:0;z-index:15;
-  display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;
-  padding:10px 16px calc(10px + env(safe-area-inset-bottom));
+  display:flex;align-items:center;justify-content:center;
+  padding:10px 12px calc(10px + env(safe-area-inset-bottom));
   background:rgba(28,28,30,.9);
   backdrop-filter:saturate(180%) blur(20px);
   -webkit-backdrop-filter:saturate(180%) blur(20px);
   border-top:0.5px solid var(--line);
 }
 #selBar[hidden]{display:none}
-#selCount{font-weight:600;font-size:.95rem}
-.sel-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-#selBar button{min-height:36px;padding:6px 12px;font-size:.88rem;border-radius:8px;background:var(--panel-2)}
+#selBar .sel-actions{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;
+  width:100%;max-width:640px;margin:0 auto;
+}
+#selBar button{
+  min-width:0;min-height:42px;padding:6px 4px;
+  font-size:clamp(.68rem,.88rem,1rem);line-height:1.15;
+  border-radius:8px;background:var(--panel-2);white-space:normal;
+}
 #selBar button.primary{background:var(--accent)}
 #selBar button.danger{background:rgba(255,69,58,.18);color:var(--danger)}
-#selEdit:disabled{opacity:.35;cursor:not-allowed}
+#selBar button:disabled{opacity:.35;cursor:not-allowed}
 
 /* iOS Context Popover Menu (#libMenu) */
 #scrim{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:19;display:none}
@@ -593,6 +599,7 @@ dialog.sheet{background:#1c1c1e}
 #stage.editing #stEditTools,#stage.drawing #stDrawTools{display:flex}
 #stTapSelect{display:none}
 #stTapSelect.on{background:var(--accent)!important;color:#fff}
+#stMergeFrames.on{background:var(--accent)!important;color:#fff}
 #stEdit.on,#stDelMode.on{background:var(--danger)!important;color:#fff}
 #stDraw.on,#stToolPen.on,#stToolHighlighter.on,#stToolEraser.on{
   background:var(--accent)!important;color:#fff;

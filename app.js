@@ -455,21 +455,48 @@ async function makeThumb(blob) {
   }
 }
 async function getThumb(id) {
-  const stored = await DB.thumb(id);
-  if (stored) return stored;
-  const meta = await DB.meta(id);
-  if (!meta) throw new Error(`Song metadata not found for thumbnail: ${id}`);
-  let thumbnail;
-  if (meta.type === 'text') {
-    thumbnail = await DocTools.makeTextThumb(meta);
-  } else {
-    const image = await DB.image(id);
-    if (!image) throw new Error(`Song image not found for thumbnail: ${id}`);
-    thumbnail = await makeThumb(image);
+  const cached = thumbBlobCache.get(id);
+  if (cached) {
+    thumbBlobCache.delete(id);
+    thumbBlobCache.set(id, cached);
+    return cached;
   }
-  if (!thumbnail) throw new Error(`Thumbnail could not be generated for song: ${id}`);
-  await DB.putThumb(id, thumbnail);
-  return thumbnail;
+  const pending = thumbPromiseCache.get(id);
+  if (pending) return pending;
+
+  const promise = (async () => {
+    const stored = await DB.thumb(id);
+    if (stored) {
+      cacheThumbBlob(id, stored);
+      return stored;
+    }
+    const meta = await DB.meta(id);
+    if (!meta) throw new Error(`Song metadata not found for thumbnail: ${id}`);
+    let thumbnail;
+    if (meta.type === 'text') {
+      thumbnail = await DocTools.makeTextThumb(meta);
+    } else {
+      const image = await DB.image(id);
+      if (!image) throw new Error(`Song image not found for thumbnail: ${id}`);
+      thumbnail = await makeThumb(image);
+    }
+    if (!thumbnail) throw new Error(`Thumbnail could not be generated for song: ${id}`);
+    await DB.putThumb(id, thumbnail);
+    cacheThumbBlob(id, thumbnail);
+    return thumbnail;
+  })();
+  thumbPromiseCache.set(id, promise);
+  promise.catch(() => {}).finally(() => thumbPromiseCache.delete(id));
+  return promise;
+}
+const thumbBlobCache = new Map();
+const thumbPromiseCache = new Map();
+function cacheThumbBlob(id, blob) {
+  thumbBlobCache.delete(id);
+  thumbBlobCache.set(id, blob);
+  while (thumbBlobCache.size > CK_CONFIG.UI.THUMB_CACHE_LIMIT) {
+    thumbBlobCache.delete(thumbBlobCache.keys().next().value);
+  }
 }
 const thumbQueue = new Set();
 const thumbStates = new WeakMap();
@@ -589,14 +616,15 @@ async function normalizeStoredTypes() {
   return changed;
 }
 function updateSelBar() {
-  $('#selCount').textContent = I18n.t('เลือก {count}', { count: selected.size });
-  const e = $('#selEdit');
-  if (e) {
-    e.disabled = selected.size === 0;
-    e.textContent = I18n.t(selected.size > 1 ? 'ตั้งศิลปิน' : 'แก้ไข');
-  }
+  const allVisibleSelected = view.length > 0 && view.every(song => selected.has(song.id));
+  const selectAll = $('#selAll');
+  selectAll.textContent = I18n.t(allVisibleSelected ? 'ยกเลิกเลือก' : 'เลือกทั้งหมด');
+  selectAll.disabled = view.length === 0;
+  $('#selEdit').disabled = selected.size === 0;
+  $('#selDel').disabled = selected.size === 0;
 }
 function render() {
+  if (selMode) updateSelBar();
   renderCategoryFilters();
   const grid = settings.view === 'grid';
   const catLabel = settings.activeCategory === '__none__'
@@ -646,7 +674,12 @@ function render() {
 const setSel = on => { selMode = on; selected.clear(); $('#selBar').hidden = !on; updateSelBar(); render(); };
 $('#btnSelect').onclick = () => setSel(true);
 $('#selDone').onclick = () => setSel(false);
-$('#selAll').onclick = () => { view.forEach(s => selected.add(s.id)); updateSelBar(); render(); };
+$('#selAll').onclick = () => {
+  const allVisibleSelected = view.length > 0 && view.every(song => selected.has(song.id));
+  view.forEach(song => allVisibleSelected ? selected.delete(song.id) : selected.add(song.id));
+  updateSelBar();
+  render();
+};
 $('#selDel').onclick = async () => {
   if (!selected.size) return toast('ยังไม่ได้เลือกเพลง');
   if (!await appConfirm(I18n.t('ลบ {count} เพลง?', { count: selected.size }))) return;
@@ -1027,7 +1060,7 @@ function renderStripWindow(force = false) {
   const { gap, step } = stripMetrics();
   const viewport = strip.clientWidth || window.innerWidth || 320;
   const scrollLeft = strip.scrollLeft;
-  const buffer = 8;
+  const buffer = 3;
   const start = Math.max(0, Math.floor(scrollLeft / step) - buffer);
   const end = Math.min(nav.list.length, Math.ceil((scrollLeft + viewport) / step) + buffer);
   if (!force && start === stripWindowStart && end === stripWindowEnd) return;
@@ -1125,9 +1158,18 @@ function syncStripActive() {
   renderStripWindow(true);
 }
 $('#stageStrip')?.addEventListener('touchstart', showStrip, { passive: true });
+let stripScrollFrame = 0;
+let stripScrollTimer = 0;
 $('#stageStrip')?.addEventListener('scroll', () => {
-  renderStripWindow();
-  showStrip();
+  if (stripScrollFrame) cancelAnimationFrame(stripScrollFrame);
+  clearTimeout(stripScrollTimer);
+  stripScrollFrame = requestAnimationFrame(() => {
+    stripScrollFrame = 0;
+    stripScrollTimer = setTimeout(() => {
+      renderStripWindow();
+      showStrip();
+    }, CK_CONFIG.UI.STRIP_SCROLL_DEBOUNCE_MS);
+  });
 }, { passive: true });
 ['pointerdown', 'touchstart', 'input', 'change'].forEach(ev => {
   $('#stageBar')?.addEventListener(ev, showStrip, { passive: true });
