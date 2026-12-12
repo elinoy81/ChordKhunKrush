@@ -125,7 +125,8 @@ const DocTools = (() => {
   const CHORDPRO_TAG_RE = /\[([^\]]+)\]/g;
   const IGNORED_CHORD_TOKENS = new Set(['|', '||', '||:', ':||', '|:', ':|', '/', '-', '.', '~', '*', ':']);
   const REPEAT_TOKEN_RE = /^(?:\(?\s*x\d+\s*\)?|\d+x)$/i;
-  const SECTION_LABEL_RE = /^(?:intro|verse|pre-?chorus|chorus|bridge|solo|outro|interlude|hook|coda|ending|riff|pre|inst|ซ้ำ|ท่อนแยก|จบ)\s*\d*\s*:?$/i;
+  const REPEAT_PHRASE_RE = /\(\s*(?:\d+\s*times?|x\s*\d+|\d+\s*x)\s*\)|\b\d+\s*times?\b/gi;
+  const SECTION_LABEL_RE = /^(?:intro|verse|pre-?chorus|chorus|bridge|solo|outt?ro|interlude|hook|coda|ending|riff|pre|inst(?:ru(?:mental)?)?|break|turnaround|vamp|tag|ซ้ำ|ท่อนแยก|จบ)\s*\d*\s*:?$/i;
 
   function cleanChordToken(tok) {
     return tok.replace(/^[([{|]+/, '').replace(/[)\]}|,:;.]+$/, '');
@@ -138,7 +139,12 @@ const DocTools = (() => {
       CHORDPRO_TAG_RE.lastIndex = 0;
       return false;
     }
-    const tokens = trimmed.split(/\s+/);
+    const withoutParenNotes = trimmed.replace(/\(([^)]*)\)/g, (full, inner) => {
+      const innerTokens = inner.trim().split(/\s+/).filter(Boolean);
+      const hasChord = innerTokens.some(t => Transpose.isChord(cleanChordToken(t)));
+      return hasChord ? full : ' ';
+    });
+    const tokens = withoutParenNotes.replace(REPEAT_PHRASE_RE, ' ').trim().split(/\s+/).filter(Boolean);
     let chordCount = 0;
     let nonIgnored = 0;
     for (let i = 0; i < tokens.length; i++) {
