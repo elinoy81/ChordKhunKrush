@@ -640,45 +640,6 @@ $('#stAutoScan').onclick = async () => {
   }
 };
 
-/* ---------- Batch PaddleOCR scan: test the entire library ---------- */
-$('#btnBatchOcr').onclick = async () => {
-  if (!songs.length) return toast('ยังไม่มีเพลงในคลัง');
-  const btn = $('#btnBatchOcr');
-  btn.disabled = true;
-  const orig = btn.textContent;
-  try {
-    const worker = await ensurePaddleOcrWorker();
-    let scanned = 0, totalAdded = 0, totalFound = 0;
-    for (let i = 0; i < songs.length; i++) {
-      btn.textContent = I18n.t('⏳ สแกน {current}/{total}…', { current: i + 1, total: songs.length });
-      const meta = songs[i];
-      const blob = await DB.image(meta.id);
-      if (!blob) continue;
-      const bmp = await CanvasEngine.load(blob);
-      try {
-        const found = await CanvasEngine.autoScanChords(bmp, worker);
-        totalFound += found.length;
-        if (found.length) {
-          totalAdded += mergeOverlays(meta, found);
-          await DB.putMeta(meta);
-        }
-        scanned++;
-      } finally {
-        bmp.close();
-      }
-    }
-    if (cur && !$('#stage').hidden) { paint(); updateKeyUI(); }
-    toast(I18n.t('ทดสอบ Auto Scan {count} เพลง: เพิ่ม {added} กรอบ (พบ {found} รายการ)', {
-      count: scanned, added: totalAdded, found: totalFound
-    }));
-  } catch (err) {
-    toast(I18n.t('Batch Auto Scan ล้มเหลว: {error}', { error: I18n.t(err.message || String(err)) }));
-  } finally {
-    btn.disabled = false;
-    btn.textContent = orig;
-  }
-};
-
 /* ---------- In-app Chord Dialog (replaces prompt) ---------- */
 const CHORD_CHIP_ROWS = Array.isArray(OV_CFG.CHIPS?.[0])
   ? OV_CFG.CHIPS

@@ -576,6 +576,15 @@ const io = new IntersectionObserver(entries => queueThumbEntries(entries, io), {
   rootMargin: CK_CONFIG.UI.IO_ROOT_MARGIN
 });
 const observeThumb = (img, observer) => {
+  const cached = thumbBlobCache.get(Number(img.dataset.id));
+  if (cached) {
+    thumbStates.set(img, 'loaded');
+    const url = URL.createObjectURL(cached);
+    img.onload = () => { URL.revokeObjectURL(url); img.onload = img.onerror = null; };
+    img.onerror = () => { URL.revokeObjectURL(url); img.onload = img.onerror = null; };
+    img.src = url;
+    return;
+  }
   thumbStates.set(img, 'idle');
   thumbObservers.set(img, observer);
   observer.observe(img);
@@ -1060,7 +1069,7 @@ function renderStripWindow(force = false) {
   const { gap, step } = stripMetrics();
   const viewport = strip.clientWidth || window.innerWidth || 320;
   const scrollLeft = strip.scrollLeft;
-  const buffer = 3;
+  const buffer = 12;
   const start = Math.max(0, Math.floor(scrollLeft / step) - buffer);
   const end = Math.min(nav.list.length, Math.ceil((scrollLeft + viewport) / step) + buffer);
   if (!force && start === stripWindowStart && end === stripWindowEnd) return;
@@ -1109,7 +1118,10 @@ function renderStripWindow(force = false) {
     children.push(after);
   }
   strip.replaceChildren(...children);
-  strip.scrollLeft = scrollLeft;
+  if (force && Math.abs(strip.scrollLeft - scrollLeft) > 2) {
+    stripSyncUntil = performance.now() + 150;
+    strip.scrollLeft = scrollLeft;
+  }
   stripWindowStart = start;
   stripWindowEnd = end;
 }
@@ -1160,24 +1172,35 @@ function syncStripActive() {
   const strip = $('#stageStrip');
   if (!strip || nav.list.length < 2) return;
   const { width, step } = stripMetrics();
-  strip.scrollLeft = Math.max(0, nav.i * step - (strip.clientWidth - width) / 2);
+  const targetLeft = Math.max(0, nav.i * step - (strip.clientWidth - width) / 2);
+  if (Math.abs(strip.scrollLeft - targetLeft) > 1) {
+    stripSyncUntil = performance.now() + 150;
+    strip.scrollLeft = targetLeft;
+  }
   strip.querySelectorAll('button[data-index]').forEach(b => {
     b.classList.toggle('on', !fromInsert && Number(b.dataset.index) === nav.i);
   });
   renderStripWindow(false);
 }
 $('#stageStrip')?.addEventListener('touchstart', showStrip, { passive: true });
+let stripSyncUntil = 0;
 let stripScrollFrame = 0;
 let stripScrollTimer = 0;
 $('#stageStrip')?.addEventListener('scroll', () => {
+  if (performance.now() < stripSyncUntil) return;
   if (stripScrollFrame) cancelAnimationFrame(stripScrollFrame);
   clearTimeout(stripScrollTimer);
   stripScrollFrame = requestAnimationFrame(() => {
     stripScrollFrame = 0;
-    stripScrollTimer = setTimeout(() => {
+    if (CK_CONFIG.UI.STRIP_SCROLL_DEBOUNCE_MS > 0) {
+      stripScrollTimer = setTimeout(() => {
+        renderStripWindow();
+        showStrip();
+      }, CK_CONFIG.UI.STRIP_SCROLL_DEBOUNCE_MS);
+    } else {
       renderStripWindow();
       showStrip();
-    }, CK_CONFIG.UI.STRIP_SCROLL_DEBOUNCE_MS);
+    }
   });
 }, { passive: true });
 ['pointerdown', 'touchstart', 'input', 'change'].forEach(ev => {

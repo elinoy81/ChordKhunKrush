@@ -753,7 +753,7 @@ dialog.sheet{background:#1c1c1e}
   backdrop-filter:saturate(180%) blur(20px);
   -webkit-backdrop-filter:saturate(180%) blur(20px);
   border-top:0.5px solid var(--line);
-  overflow-x:auto;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;
+  overflow-x:auto;-webkit-overflow-scrolling:touch;
   opacity:0;transform:translateY(100%);pointer-events:none;transition:opacity .22s,transform .22s;
 }
 #stageStrip.show{opacity:1;transform:none;pointer-events:auto}
@@ -762,7 +762,7 @@ dialog.sheet{background:#1c1c1e}
 #stageStrip button{
   flex:0 0 auto;width:var(--stage-strip-item-width);height:66px;padding:0;border-radius:8px;overflow:hidden;
   border:2px solid rgba(255,255,255,.22);background:#111;
-  scroll-snap-align:center;position:relative;min-height:0;
+  position:relative;min-height:0;
   transition:transform .16s,border-color .16s;
 }
 #stageStrip button.on{border-color:var(--accent);transform:scale(1.08);z-index:1}
