@@ -450,6 +450,100 @@ const CanvasEngine = (() => {
     render(bmp, source, 'original', !preserveSourceImage);
     const overlays = [];
     let rawFallbackRows = 0;
+
+    const processRowWords = (rowWords) => {
+      const matches = rowWords.filter(word =>
+        !sectionWord(word.rawText) &&
+        Transpose.isChord(word.cleanText)
+      );
+      if (!matches.some(word => word.confidence > MIN_CONF)) return;
+      const chordCandidates = rowWords.filter(word => !sectionWord(word.rawText));
+      if (matches.length / Math.max(1, chordCandidates.length) < CK_CONFIG.OCR.MIN_CHORD_RATIO) return;
+
+      for (const chord of matches) {
+        const tight = tightenInkChord(ink, W, H, chord.bbox, PAD, th);
+        if (tight) {
+          overlays.push({ ...tight, text: chord.cleanText });
+        } else {
+          const { x0, y0, x1, y1 } = chord.bbox;
+          const ih = Math.min(y1 - y0, th * 1.2);
+          overlays.push({
+            x: Math.max(0, x0 - PAD),
+            y: Math.max(0, y0 - PAD),
+            w: Math.min(W - Math.max(0, x0 - PAD), x1 - x0 + PAD * 2),
+            h: Math.min(H - Math.max(0, y0 - PAD), ih + PAD * 2),
+            base: y0 + ih + 1,
+            ih,
+            text: chord.cleanText,
+            xs: [x0]
+          });
+        }
+      }
+    };
+
+    if (preserveSourceImage) {
+      const MAX_STRIP_H = 900;
+      const ROW_GAP = 16;
+      const stripW = Math.round(W * lineScale);
+      const batches = [];
+      let currentBatch = [];
+      let currentH = 0;
+
+      for (const row of rows) {
+        const scaledH = Math.round(row.h * lineScale);
+        if (currentBatch.length && currentH + ROW_GAP + scaledH > MAX_STRIP_H) {
+          batches.push({ items: currentBatch, height: currentH });
+          currentBatch = [];
+          currentH = 0;
+        }
+        const dstY = currentBatch.length ? currentH + ROW_GAP : 0;
+        currentBatch.push({ row, dstY, scaledH });
+        currentH = dstY + scaledH;
+      }
+      if (currentBatch.length) batches.push({ items: currentBatch, height: currentH });
+
+      for (const batch of batches) {
+        const stripCanvas = document.createElement('canvas');
+        stripCanvas.width = stripW;
+        stripCanvas.height = batch.height;
+        const ctx = stripCanvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, stripCanvas.width, stripCanvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        for (const item of batch.items) {
+          ctx.drawImage(source, 0, item.row.y, W, item.row.h, 0, item.dstY, stripW, item.scaledH);
+        }
+
+        const result = await worker.recognize(stripCanvas);
+        const stripWords = (result.data.words || []).map(word => {
+          const rawText = String(word.text || '').normalize('NFKC').trim();
+          return { ...word, rawText, cleanText: cleanWordText(rawText) };
+        }).filter(word => word.rawText && [word.bbox.x0, word.bbox.y0, word.bbox.x1, word.bbox.y1].every(Number.isFinite));
+
+        for (const item of batch.items) {
+          const rowWords = stripWords
+            .filter(word => {
+              const cy = (word.bbox.y0 + word.bbox.y1) / 2;
+              return cy >= item.dstY && cy <= item.dstY + item.scaledH;
+            })
+            .map(word => ({
+              ...word,
+              bbox: {
+                x0: word.bbox.x0 / lineScale,
+                y0: (word.bbox.y0 - item.dstY) / lineScale + item.row.y,
+                x1: word.bbox.x1 / lineScale,
+                y1: (word.bbox.y1 - item.dstY) / lineScale + item.row.y
+              }
+            }))
+            .sort((a, b) => a.bbox.x0 - b.bbox.x0);
+          if (rowWords.length) processRowWords(rowWords);
+        }
+      }
+      overlays.info = { textH: th, scale: lineScale, lowRes, rows: rows.length, rawFallbackRows };
+      return overlays;
+    }
+
     const mapWords = (data, row) => (data.words || []).map(word => {
       const bbox = {
         x0: word.bbox.x0 / lineScale,
@@ -476,7 +570,7 @@ const CanvasEngine = (() => {
         !sectionWord(word.rawText) &&
         Transpose.isChord(word.cleanText)
       );
-      if (!preserveSourceImage && !matches.length) {
+      if (!matches.length) {
         const originalRow = document.createElement('canvas');
         originalRow.width = rowCanvas.width;
         originalRow.height = rowCanvas.height;
@@ -486,35 +580,9 @@ const CanvasEngine = (() => {
         originalContext.drawImage(bmp, 0, row.y, W, row.h, 0, 0, originalRow.width, originalRow.height);
         result = await worker.recognize(originalRow);
         words = mapWords(result.data, row);
-        matches = words.filter(word =>
-          !sectionWord(word.rawText) &&
-          Transpose.isChord(word.cleanText)
-        );
         if (words.length) rawFallbackRows++;
       }
-      if (!matches.some(word => word.confidence > MIN_CONF)) continue;
-      const chordCandidates = words.filter(word => !sectionWord(word.rawText));
-      if (matches.length / Math.max(1, chordCandidates.length) < CK_CONFIG.OCR.MIN_CHORD_RATIO) continue;
-
-      for (const chord of matches) {
-        const tight = tightenInkChord(ink, W, H, chord.bbox, PAD, th);
-        if (tight) {
-          overlays.push({ ...tight, text: chord.cleanText });
-        } else {
-          const { x0, y0, x1, y1 } = chord.bbox;
-          const ih = Math.min(y1 - y0, th * 1.2);
-          overlays.push({
-            x: Math.max(0, x0 - PAD),
-            y: Math.max(0, y0 - PAD),
-            w: Math.min(W - Math.max(0, x0 - PAD), x1 - x0 + PAD * 2),
-            h: Math.min(H - Math.max(0, y0 - PAD), ih + PAD * 2),
-            base: y0 + ih + 1,
-            ih,
-            text: chord.cleanText,
-            xs: [x0]
-          });
-        }
-      }
+      processRowWords(words);
     }
     overlays.info = { textH: th, scale: lineScale, lowRes, rows: rows.length, rawFallbackRows };
     return overlays;

@@ -529,19 +529,31 @@ function ensurePaddleOcr() {
     paddleOcrPromise = (async () => {
       const assetUrl = path => new URL(path, document.baseURI).href;
       const { PaddleOCR } = await import(assetUrl(CK_CONFIG.PADDLE_OCR.MODULE_URL));
-      return PaddleOCR.create({
+      const baseOptions = {
         lang: 'en',
         ocrVersion: 'PP-OCRv5',
         textDetectionModelName: 'PP-OCRv5_mobile_det',
         textDetectionModelAsset: { url: assetUrl(CK_CONFIG.PADDLE_OCR.DETECTION_MODEL_URL) },
         textRecognitionModelName: 'PP-OCRv5_mobile_rec',
         textRecognitionModelAsset: { url: assetUrl(CK_CONFIG.PADDLE_OCR.RECOGNITION_MODEL_URL) },
-        worker: { createWorker: () => new Worker(getPaddleWorkerModuleUrl(), { type: 'module' }) },
-        ortOptions: {
-          backend: 'wasm',
-          wasmPaths: assetUrl(CK_CONFIG.PADDLE_OCR.WASM_PATHS)
+        worker: { createWorker: () => new Worker(getPaddleWorkerModuleUrl(), { type: 'module' }) }
+      };
+      const wasmPaths = assetUrl(CK_CONFIG.PADDLE_OCR.WASM_PATHS);
+      const backends = (typeof navigator !== 'undefined' && 'gpu' in navigator)
+        ? ['webgpu', 'webgl', 'wasm']
+        : ['webgl', 'wasm'];
+      let lastError;
+      for (const backend of backends) {
+        try {
+          return await PaddleOCR.create({
+            ...baseOptions,
+            ortOptions: { backend, wasmPaths }
+          });
+        } catch (err) {
+          lastError = err;
         }
-      });
+      }
+      throw lastError;
     })().catch(error => {
       paddleOcrPromise = null;
       throw error;

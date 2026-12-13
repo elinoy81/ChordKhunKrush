@@ -1,4 +1,4 @@
-const CACHE = 'chordkhun-v27';
+const CACHE = 'chordkhun-v28';
 const ASSETS = [
   './',
   './index.html',
