@@ -548,6 +548,7 @@ dialog.sheet{background:#1c1c1e}
   justify-content:space-between;
 }
 .stage-bar-row-2{
+  justify-content:safe center;
   overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;
 }
 .stage-bar-row-2::-webkit-scrollbar{display:none}
@@ -567,7 +568,7 @@ dialog.sheet{background:#1c1c1e}
 #stageBar .grp>button{flex:0 0 auto;padding:4px 9px;background:transparent;min-height:30px}
 #stageBar .grp>button:hover{background:rgba(255,255,255,.1)}
 #stageBar label{display:inline-flex;align-items:center;gap:5px;font-size:.82rem;white-space:nowrap;color:var(--text)}
-#stTitle{flex:1 1 0;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95rem;cursor:pointer}
+#stTitle{flex:1 1 0;min-width:0;text-align:center;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.95rem;cursor:pointer}
 #stKey{min-width:48px;text-align:center;font-weight:700;color:var(--stage-accent);font-size:.88rem;white-space:nowrap}
 #stClock.on,#stMidi.on{background:var(--accent)!important;color:#fff}
 
