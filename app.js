@@ -1065,7 +1065,8 @@ function renderStripWindow(force = false) {
   const end = Math.min(nav.list.length, Math.ceil((scrollLeft + viewport) / step) + buffer);
   if (!force && start === stripWindowStart && end === stripWindowEnd) return;
 
-  releaseThumbObserver(stripIO);
+  const existing = new Map();
+  strip.querySelectorAll('button[data-index]').forEach(b => existing.set(Number(b.dataset.index), b));
   const children = [];
   if (start) {
     const before = document.createElement('div');
@@ -1075,24 +1076,29 @@ function renderStripWindow(force = false) {
     children.push(before);
   }
   for (let idx = start; idx < end; idx++) {
-    const song = nav.list[idx];
-    const button = document.createElement('button');
-    button.dataset.index = idx;
-    button.classList.toggle('on', !fromInsert && idx === nav.i);
-    const img = document.createElement('img');
-    img.dataset.id = song.id;
-    img.alt = '';
-    const title = document.createElement('span');
-    title.textContent = song.title;
-    button.append(img, title);
-    observeThumb(img, stripIO);
-    button.onclick = event => {
-      event.stopPropagation();
-      if (stageInputLocked()) return;
-      nav.i = idx;
-      fromInsert = false;
-      showSong(nav.list[idx]);
-    };
+    let button = existing.get(idx);
+    if (button) {
+      button.classList.toggle('on', !fromInsert && idx === nav.i);
+    } else {
+      const song = nav.list[idx];
+      button = document.createElement('button');
+      button.dataset.index = idx;
+      button.classList.toggle('on', !fromInsert && idx === nav.i);
+      const img = document.createElement('img');
+      img.dataset.id = song.id;
+      img.alt = '';
+      const title = document.createElement('span');
+      title.textContent = song.title;
+      button.append(img, title);
+      observeThumb(img, stripIO);
+      button.onclick = event => {
+        event.stopPropagation();
+        if (stageInputLocked()) return;
+        nav.i = idx;
+        fromInsert = false;
+        showSong(nav.list[idx]);
+      };
+    }
     children.push(button);
   }
   if (end < nav.list.length) {
