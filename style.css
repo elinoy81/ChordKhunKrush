@@ -435,10 +435,13 @@ dialog.sheet{background:#1c1c1e}
 }
 .chord-chips{display:flex;flex-direction:column;gap:6px;width:100%;margin:10px 0}
 .chord-chip-row{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;width:100%}
-.chord-chip-row button{
+.chord-space-row{display:grid;grid-template-columns:1fr;width:100%}
+.chord-chip-row button,.chord-space-row button{
   min-height:38px;min-width:0;padding:4px 2px;font-size:.88rem;
   background:var(--panel-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
+#chordDlg .dlg-head button{min-height:36px;padding:6px 14px;border-radius:8px;font-size:.92rem;font-weight:600}
+#chordOk{background:var(--accent);color:#fff}
 #settings input[type=number],.midi-grid input[type=number]{
   width:100%;min-height:38px;background:rgba(118,118,128,.22);color:var(--text);
   border:none;border-radius:8px;padding:0 10px;font:inherit;

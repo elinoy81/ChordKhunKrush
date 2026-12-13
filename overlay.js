@@ -120,7 +120,7 @@ function drawOverlays(ctx, meta) {
       if (item) ctx.strokeRect(item.x - OV_CFG.BOX_PAD, item.y, item.width + OV_CFG.BOX_PAD * 2, item.height);
       else ctx.strokeRect(overlay.x, overlay.y, overlay.w, overlay.h);
     }
-    if (drag) { const r = rectOf(drag); ctx.setLineDash([10, 6]); ctx.strokeRect(r.x, r.y, r.w, r.h); ctx.setLineDash([]); }
+    if (drag) { const r = rectOf(drag); ctx.strokeStyle = OV_CFG.EDIT_STROKE; ctx.setLineDash([10, 6]); ctx.strokeRect(r.x, r.y, r.w, r.h); ctx.setLineDash([]); }
     if (regionSelection) {
       const r = regionRect();
       ctx.setLineDash([10, 6]);
@@ -428,6 +428,7 @@ function setEdit(on) {
   updateTapSelectButton();
   cv.style.touchAction = on ? 'none' : '';
   if (on) {
+    ensurePaddleOcr().catch(() => {});
     if (typeof setStageQuickMenuOpen === 'function') setStageQuickMenuOpen(false);
     if (typeof fitStageImage === 'function') fitStageImage();
     if (typeof hideStageTopBar === 'function') hideStageTopBar();
@@ -705,6 +706,25 @@ const CHORD_CHIP_ROWS = Array.isArray(OV_CFG.CHIPS?.[0])
     });
     box.append(row);
   });
+  const spaceRow = document.createElement('div');
+  spaceRow.className = 'chord-space-row';
+  const spaceBtn = document.createElement('button');
+  spaceBtn.type = 'button';
+  spaceBtn.className = 'chord-space-btn';
+  spaceBtn.dataset.i18nText = 'เว้นวรรค';
+  spaceBtn.dataset.i18nAriaLabel = 'เว้นวรรค';
+  spaceBtn.textContent = I18n.t('เว้นวรรค');
+  spaceBtn.setAttribute('aria-label', I18n.t('เว้นวรรค'));
+  spaceBtn.onclick = () => {
+    const inp = $('#chordInput');
+    const s = inp.selectionStart ?? inp.value.length;
+    const e = inp.selectionEnd ?? inp.value.length;
+    inp.value = inp.value.slice(0, s) + ' ' + inp.value.slice(e);
+    inp.focus();
+    inp.setSelectionRange(s + 1, s + 1);
+  };
+  spaceRow.append(spaceBtn);
+  box.append(spaceRow);
   const backBtn = $('#chordBackspace');
   if (backBtn) {
     backBtn.onclick = () => {
@@ -726,12 +746,11 @@ const CHORD_CHIP_ROWS = Array.isArray(OV_CFG.CHIPS?.[0])
   }
 })();
 
-function askChord(title, initialVal = '', canDelete = false) {
+function askChord(title, initialVal = '') {
   return new Promise(resolve => {
-    const dlg = $('#chordDlg'), inp = $('#chordInput'), del = $('#chordDel');
+    const dlg = $('#chordDlg'), inp = $('#chordInput');
     $('#chordDlgTitle').textContent = title;
     inp.value = initialVal;
-    del.hidden = !canDelete;
 
     let done = false;
     const finish = val => {
@@ -741,8 +760,7 @@ function askChord(title, initialVal = '', canDelete = false) {
       resolve(val);
     };
     $('#chordOk').onclick = () => finish(inp.value);
-    $('#chordCancel').onclick = () => finish(null);
-    del.onclick = () => finish('');
+    $('#chordCancel').onclick = () => finish('');
     dlg.oncancel = e => { e.preventDefault(); finish(null); };
     dlg.onclick = e => { if (e.target === dlg) finish(null); };
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(inp.value); } };
@@ -759,8 +777,17 @@ cv.addEventListener('pointerdown', e => {
   if (mergeSelectMode) { mergeTapPoint = pt(e); return; }
   drag = { a: pt(e), b: pt(e) };
 });
+let dragPaintRaf = 0;
 cv.addEventListener('pointermove', e => {
-  if (drag && !delMode) { drag.b = pt(e); paint(); }
+  if (drag && !delMode) {
+    drag.b = pt(e);
+    if (!dragPaintRaf) {
+      dragPaintRaf = requestAnimationFrame(() => {
+        dragPaintRaf = 0;
+        paint();
+      });
+    }
+  }
 });
 cv.addEventListener('pointerup', async e => {
   if (mergeTapPoint) {

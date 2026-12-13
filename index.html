@@ -362,18 +362,15 @@
 <!-- Chord editor dialog (replaces browser prompt) -->
 <dialog id="chordDlg" class="sheet">
   <div class="dlg-head">
-    <button id="chordCancel" class="dlg-link" data-i18n-text="ยกเลิก">ยกเลิก</button>
+    <button id="chordCancel" class="danger" data-i18n-text="ลบ">ลบ</button>
     <h3 id="chordDlgTitle" data-i18n-text="ตรวจคอร์ด">ตรวจคอร์ด</h3>
-    <button id="chordOk" class="dlg-done" data-i18n-text="บันทึก">บันทึก</button>
+    <button id="chordOk" class="primary" data-i18n-text="บันทึก">บันทึก</button>
   </div>
   <div class="chord-input-wrap">
     <input id="chordInput" type="text" placeholder="เช่น Am7 G/B Cmaj7 F7-9" data-i18n-placeholder="เช่น Am7 G/B Cmaj7 F7-9" autocomplete="off" spellcheck="false">
     <button id="chordBackspace" type="button" class="chord-backspace" title="ลบตัวอักษร" data-i18n-title="ลบตัวอักษร" aria-label="ลบตัวอักษร">⌫</button>
   </div>
   <div id="chordChips" class="chord-chips"></div>
-  <div class="row">
-    <button id="chordDel" class="danger flex-1" hidden data-i18n-text="ลบกล่องนี้">ลบกล่องนี้</button>
-  </div>
 </dialog>
 
 <dialog id="chordRegionDlg" class="sheet chord-region-sheet">
