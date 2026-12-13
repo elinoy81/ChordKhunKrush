@@ -1155,7 +1155,10 @@ function syncStripActive() {
   if (!strip || nav.list.length < 2) return;
   const { width, step } = stripMetrics();
   strip.scrollLeft = Math.max(0, nav.i * step - (strip.clientWidth - width) / 2);
-  renderStripWindow(true);
+  strip.querySelectorAll('button[data-index]').forEach(b => {
+    b.classList.toggle('on', !fromInsert && Number(b.dataset.index) === nav.i);
+  });
+  renderStripWindow(false);
 }
 $('#stageStrip')?.addEventListener('touchstart', showStrip, { passive: true });
 let stripScrollFrame = 0;
@@ -1657,15 +1660,6 @@ $('#stageScroll').addEventListener('touchend', e => {
     return;
   }
   lastStageTap = null;
-  if (stageZoom === 1) {
-    if (st.mode === 'swipe-x' && Math.abs(dx) >= CK_CONFIG.SWIPE.COMMIT_X && dt <= CK_CONFIG.SWIPE.MAX_MS_X &&
-        Math.abs(dx) > Math.abs(dy) * CK_CONFIG.SWIPE.COMMIT_RATIO_X) {
-      go(dx < 0 ? 1 : -1);
-    } else if (st.startScrollTop <= 0 && dy >= CK_CONFIG.SWIPE.COMMIT_Y && dt <= CK_CONFIG.SWIPE.MAX_MS_Y &&
-        Math.abs(dy) > Math.abs(dx) * CK_CONFIG.SWIPE.COMMIT_RATIO_Y) {
-      closeStage();
-    }
-  }
 }, { passive: true });
 
 $('#stageScroll').addEventListener('touchcancel', () => {
